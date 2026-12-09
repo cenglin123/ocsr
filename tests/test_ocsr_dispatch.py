@@ -1417,6 +1417,42 @@ class TestWatchdogTimeoutPolicy:
                     found_reported = True
             assert found_reported, f"expected explicit reported outcome, got {telemetry_rows}"
 
+    def test_hierarchical_report_prints_actionable_diagnostics(self, capsys):
+        with tempfile.TemporaryDirectory() as td:
+            wd = Path(td) / "worker1"
+            wd.mkdir(parents=True)
+            (wd / "run.log").write_text('{"type":"tool_use","timestamp":1,"part":'
+                                        '{"type":"tool","tool":"bash","state":{"status":"completed"}}}\n',
+                                        encoding="utf-8")
+            parsed = [
+                {"output": Path(td) / "out.md", "label": "w0", "model": "t/m",
+                 "prompt_size_bytes": 10, "work_dir": wd},
+            ]
+            old_dl = mod.DISPATCH_LOG
+            mod.DISPATCH_LOG = Path(td) / "dispatch-log.jsonl"
+            start = time.time() - 90
+            clock = {"now": time.time() - 90}
+
+            def fake_time():
+                clock["now"] += 1.0
+                return clock["now"]
+
+            try:
+                with mock.patch.object(mod.time, "time", side_effect=fake_time):
+                    with mock.patch.object(mod.time, "sleep", lambda x: None):
+                        rc = mod._watch_loop(
+                            parsed, [start], timeout_min=1, progress=False,
+                            timeout_policy=mod.TIMEOUT_POLICY_HIERARCHICAL_REPORT,
+                            total_timeout_min=2, max_renewals=1,
+                        )
+            finally:
+                mod.DISPATCH_LOG = old_dl
+            out = capsys.readouterr().out
+            assert rc == 1
+            assert "检查期限到达" in out
+            assert "run.log=" in out
+            assert "monitor" in out
+
     def test_default_policy_is_auto(self):
         """Default timeout policy is auto, with all three constants defined."""
         assert mod.TIMEOUT_POLICY_AUTO == "auto"
@@ -1426,7 +1462,8 @@ class TestWatchdogTimeoutPolicy:
 
     def test_selftest_compatible_with_default_policy(self):
         """Selftest still works with default auto policy (integration smoke)."""
-        assert mod.DEFAULT_TIMEOUT == 15
+        assert mod.DEFAULT_TIMEOUT == 30
+        assert mod.DEFAULT_MAX_RENEWALS == 2
 
 
 # ─── 测试 23: 模型白名单 ────────────────────────────────────────────
@@ -1858,9 +1895,9 @@ class TestTargetRound:
 
 # ─── 测试 30: 自动超时策略解析 ─────────────────────────────────────────
 class TestWatchdogAutoPolicy:
-    """TIMEOUT_POLICY_AUTO 必须按角色正确解析。"""
+    """TIMEOUT_POLICY_AUTO 默认对所有角色 report-first；kill 必须显式选择。"""
 
-    LEAF_KILL_ROLES = [
+    ALL_ROLES = [
         "ocsr-dispatch",
         "executor",
         "reviewer",
@@ -1871,8 +1908,6 @@ class TestWatchdogAutoPolicy:
         "legacy",
         "unknown-role",
         "",
-    ]
-    HIERARCHICAL_ROLES = [
         "orchestrator",
         "planner",
         "commander",
@@ -1880,26 +1915,20 @@ class TestWatchdogAutoPolicy:
         "arbiter",
     ]
 
-    def test_auto_leaf_roles_resolve_to_leaf_kill(self):
-        for role in self.LEAF_KILL_ROLES:
-            result = mod._resolve_timeout_policy(mod.TIMEOUT_POLICY_AUTO, role)
-            assert result == mod.TIMEOUT_POLICY_LEAF_KILL, \
-                f"auto + role '{role}' → expected leaf_kill, got {result}"
-
-    def test_auto_hierarchical_roles_resolve_to_hierarchical_report(self):
-        for role in self.HIERARCHICAL_ROLES:
+    def test_auto_all_roles_resolve_to_report_first(self):
+        for role in self.ALL_ROLES:
             result = mod._resolve_timeout_policy(mod.TIMEOUT_POLICY_AUTO, role)
             assert result == mod.TIMEOUT_POLICY_HIERARCHICAL_REPORT, \
                 f"auto + role '{role}' → expected hierarchical_report, got {result}"
 
     def test_explicit_leaf_kill_bypasses_auto(self):
-        for role in self.LEAF_KILL_ROLES + self.HIERARCHICAL_ROLES:
+        for role in self.ALL_ROLES:
             result = mod._resolve_timeout_policy(mod.TIMEOUT_POLICY_LEAF_KILL, role)
             assert result == mod.TIMEOUT_POLICY_LEAF_KILL, \
                 f"leaf_kill + role '{role}' → expected leaf_kill, got {result}"
 
     def test_explicit_hierarchical_report_bypasses_auto(self):
-        for role in self.LEAF_KILL_ROLES + self.HIERARCHICAL_ROLES:
+        for role in self.ALL_ROLES:
             result = mod._resolve_timeout_policy(mod.TIMEOUT_POLICY_HIERARCHICAL_REPORT, role)
             assert result == mod.TIMEOUT_POLICY_HIERARCHICAL_REPORT, \
                 f"hierarchical_report + role '{role}' → expected hierarchical_report, got {result}"
@@ -2776,3 +2805,266 @@ class TestResumeFrom:
             assert row["rework_index"] == 2
         finally:
             mod.DISPATCH_LOG = old
+
+
+# ─── 测试 40: exit=0 未写报告的回复捕获与 nudge 兜底 ─────────────────────
+def _reply_event(text: str, message_id: str = "") -> str:
+    part: dict[str, object] = {"type": "text", "text": text}
+    if message_id:
+        part["messageID"] = message_id
+    return json.dumps({"type": "text", "sessionID": "ses_test", "part": part},
+                      ensure_ascii=False) + "\n"
+
+
+class TestReplyCaptureFallback:
+    @pytest.fixture(autouse=True)
+    def _stub_cost(self, monkeypatch):
+        monkeypatch.setattr(mod, "_lookup_model_cost",
+                            lambda _m: {"input": 0.0, "output": 0.0})
+
+    def test_extract_merges_last_message_group(self, tmp_path):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(
+            _reply_event("旧消息前段", "m1") + _reply_event("旧消息后段", "m1")
+            + _reply_event("新消息前段", "m2") + _reply_event("新消息后段", "m2"),
+            encoding="utf-8",
+        )
+        assert mod._extract_opencode_final_reply(wd / "run.log") == "新消息前段\n新消息后段"
+
+    def test_extract_falls_back_to_last_nonempty_text(self, tmp_path):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(
+            _reply_event("第一条无 ID")
+            + _reply_event("第二条无 ID")
+            + json.dumps({"type": "tool", "part": {"type": "tool", "tool": "write"}}) + "\n",
+            encoding="utf-8",
+        )
+        assert mod._extract_opencode_final_reply(wd / "run.log") == "第二条无 ID"
+
+    def test_extract_returns_empty_for_missing_or_blank(self, tmp_path):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        assert mod._extract_opencode_final_reply(wd / "missing.log") == ""
+        (wd / "run.log").write_text(_reply_event("   "), encoding="utf-8")
+        assert mod._extract_opencode_final_reply(wd / "run.log") == ""
+
+    def test_capture_never_overwrites_nonempty_output(self, tmp_path):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(_reply_event("这是一段足够长的最终回复内容用于测试"), encoding="utf-8")
+        output = tmp_path / "out.md"
+        output.write_text("worker 已写好的报告\n", encoding="utf-8")
+        assert mod._try_capture_opencode_reply(
+            output, wd, label="w", snapshot_before={}, enabled=True) is False
+        assert output.read_text(encoding="utf-8") == "worker 已写好的报告\n"
+
+    def test_capture_skipped_when_name_mismatch_candidate_exists(self, tmp_path):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(_reply_event("这是一段足够长的最终回复内容用于测试"), encoding="utf-8")
+        output = tmp_path / "out.md"
+        (tmp_path / "w-other.md").write_text("疑似真实产物\n", encoding="utf-8")
+        assert mod._try_capture_opencode_reply(
+            output, wd, label="w", snapshot_before={}, enabled=True) is False
+        assert not output.exists()
+
+    def test_watch_loop_captures_final_reply_and_labels_outcome(self, tmp_path, monkeypatch):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(
+            _reply_event("最终报告第一段，内容足够长。", "m1")
+            + _reply_event("最终报告第二段，内容足够长。", "m1"),
+            encoding="utf-8",
+        )
+        (wd / "start.marker").write_text("pwsh started\nexit=0\n", encoding="utf-8")
+        output = tmp_path / "out.md"
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        parsed = [{"output": output, "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(parsed, [time.time()], timeout_min=1, progress=False,
+                             ledger=ledger, snapshot_before={})
+        assert rc == 0
+        assert output.read_text(encoding="utf-8") == (
+            "最终报告第一段，内容足够长。\n最终报告第二段，内容足够长。\n")
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        landed = next(row for row in rows if row["event"] == "landed")
+        assert landed["captured_from_reply"] is True
+        state = json.loads((wd / mod.WORKER_STATE_FILE).read_text(encoding="utf-8"))
+        assert state["captured_from_reply"] is True
+        telemetry = [json.loads(line) for line in
+                     mod.DISPATCH_LOG.read_text(encoding="utf-8").splitlines()]
+        assert any(row["outcome_detail"] == "success:captured_from_reply"
+                   and row.get("captured_from_reply") is True for row in telemetry)
+
+    def test_watch_loop_capture_disabled_fails_with_exit_0_no_artifact(self, tmp_path, monkeypatch):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        (wd / "run.log").write_text(_reply_event("这是一段足够长的最终回复内容用于测试"), encoding="utf-8")
+        (wd / "start.marker").write_text("exit=0\n", encoding="utf-8")
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        parsed = [{"output": tmp_path / "out.md", "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(parsed, [time.time()], timeout_min=1, progress=False,
+                             ledger=ledger, snapshot_before={},
+                             capture_reply_fallback=False)
+        assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        assert any(row.get("reason") == "opencode_exit_0_no_artifact" for row in rows)
+
+
+class TestNudgeMissingOutput:
+    @pytest.fixture(autouse=True)
+    def _stub_cost(self, monkeypatch):
+        monkeypatch.setattr(mod, "_lookup_model_cost",
+                            lambda _m: {"input": 0.0, "output": 0.0})
+
+    def _bound_worker(self, tmp_path: Path) -> Path:
+        wd = tmp_path / "w"
+        wd.mkdir()
+        pid = 4242
+        (wd / "pid.txt").write_text(f"{pid}\n", encoding="ascii")
+        identity = {"pid": pid, "creation_time": "c1", "command_fingerprint": "f1"}
+        (wd / "process-identity.json").write_text(json.dumps(identity), encoding="utf-8")
+        (wd / "session-binding.json").write_text(json.dumps({
+            **identity, "session_id": "ses_1", "backend": "opencode",
+        }), encoding="utf-8")
+        (wd / "run.log").write_text(
+            json.dumps({"type": "text", "sessionID": "ses_1", "part": {
+                "type": "text", "messageID": "m1", "text": "过短"}}),
+            encoding="utf-8",
+        )
+        (wd / "start.marker").write_text("exit=0\n", encoding="utf-8")
+        return wd
+
+    def test_nudge_helper_builds_session_launcher(self, tmp_path, monkeypatch):
+        wd = tmp_path / "w"
+        wd.mkdir()
+        output = tmp_path / "out.md"
+        launched = []
+
+        def fake_launch(target):
+            launched.append(target)
+            (target / "start.marker").write_text("pwsh started\nexit=0\n", encoding="utf-8")
+            return 123
+
+        monkeypatch.setattr(mod, "_launch_worker", fake_launch)
+        monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+        p = {"model": "vendor/model-a", "label": "w", "execution_dir": str(tmp_path)}
+        assert mod._nudge_missing_output(
+            p, wd=wd, session_id="ses_1", output=output, timeout_sec=1) is True
+        nudge_dir = wd / "nudge-1"
+        assert launched == [nudge_dir]
+        launcher = (nudge_dir / "launcher.ps1").read_text(encoding="utf-8")
+        assert "--session ses_1" in launcher
+        prompt = (nudge_dir / "prompt.txt").read_text(encoding="utf-8")
+        assert str(output) in prompt and "Write" in prompt
+
+    def test_nudge_once_uses_original_session_and_rechecks_output(self, tmp_path, monkeypatch, capsys):
+        wd = self._bound_worker(tmp_path)
+        output = tmp_path / "out.md"
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        calls = []
+
+        def fake_nudge(p, *, wd, session_id, output, timeout_sec):
+            calls.append(session_id)
+            output.write_text("续接补写的完整报告内容，长度足够。\n", encoding="utf-8")
+            return True
+
+        monkeypatch.setattr(mod, "_nudge_missing_output", fake_nudge)
+        parsed = [{"output": output, "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(parsed, [time.time()], timeout_min=1, progress=False,
+                             ledger=ledger, snapshot_before={},
+                             capture_reply_fallback=False, nudge_missing_output=True)
+        assert rc == 0
+        assert calls == ["ses_1"]
+        assert "续接补写的完整报告内容" in output.read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        assert any(row["event"] == "nudge_missing_output" for row in rows)
+        assert any(row["event"] == "landed" for row in rows)
+        telemetry = [json.loads(line) for line in
+                     mod.DISPATCH_LOG.read_text(encoding="utf-8").splitlines()]
+        assert any(row["outcome_detail"] == "reported:nudge_missing_output"
+                   and row.get("nudge_count") == 1 for row in telemetry)
+        assert "nudge 1/1" in capsys.readouterr().out
+
+    def test_nudge_requires_bound_session(self, tmp_path, monkeypatch):
+        wd = self._bound_worker(tmp_path)
+        (wd / "session-binding.json").unlink()
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        calls = []
+        monkeypatch.setattr(mod, "_nudge_missing_output",
+                            lambda *a, **kw: calls.append(kw) or True)
+        parsed = [{"output": tmp_path / "out.md", "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(parsed, [time.time()], timeout_min=1, progress=False,
+                             ledger=ledger, snapshot_before={},
+                             capture_reply_fallback=False, nudge_missing_output=True)
+        assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+        assert calls == []
+
+    def test_nudge_skipped_when_default_capture_succeeds(self, tmp_path, monkeypatch):
+        wd = self._bound_worker(tmp_path)
+        (wd / "run.log").write_text(
+            _reply_event("这是一段足够长的最终回复内容用于自动捕获落盘。", "m1"),
+            encoding="utf-8",
+        )
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        calls = []
+        monkeypatch.setattr(mod, "_nudge_missing_output",
+                            lambda *a, **kw: calls.append(kw) or True)
+        parsed = [{"output": tmp_path / "out.md", "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(parsed, [time.time()], timeout_min=1, progress=False,
+                             ledger=ledger, snapshot_before={}, nudge_missing_output=True)
+        assert rc == 0
+        assert calls == []
+
+    def test_capture_never_fabricates_non_report_sentinel(self, tmp_path):
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        (wd / "run.log").write_text(
+            _reply_event("这是一段足够长的最终回复内容，但不允许被写成 marker 凭据。", "m1"),
+            encoding="utf-8",
+        )
+        marker = tmp_path / "done.marker"
+        assert mod._try_capture_opencode_reply(
+            marker, wd, label="w", snapshot_before={}, enabled=True,
+        ) is False
+        assert not marker.exists()
+
+    def test_nudge_skipped_in_converge_context(self, tmp_path, monkeypatch):
+        wd = self._bound_worker(tmp_path)
+        ledger = tmp_path / "ledger.jsonl"
+        monkeypatch.setattr(mod, "DISPATCH_LOG", tmp_path / "dispatch-log.jsonl")
+        calls = []
+        monkeypatch.setattr(mod, "_nudge_missing_output",
+                            lambda *a, **kw: calls.append(kw) or True)
+        parsed = [{"output": tmp_path / "out.md", "label": "w", "model": "vendor/model-a",
+                   "prompt_size_bytes": 4, "work_dir": wd}]
+        rc = mod._watch_loop(
+            parsed, [time.time()], timeout_min=1, progress=False,
+            ledger=ledger, snapshot_before={},
+            converge_invocation_id="inv-123",
+            capture_reply_fallback=False, nudge_missing_output=True,
+        )
+        assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+        assert calls == []
+
+    def test_atomic_write_text_normalizes_crlf_and_bom_and_refuses_nonempty(self, tmp_path):
+        target = tmp_path / "report.md"
+        mod._atomic_write_text(target, "\ufeffline1\r\nline2\r\n", fail_if_nonempty=True)
+        raw = target.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf")
+        assert b"\r" not in raw
+        assert raw == b"line1\nline2\n"
+        with pytest.raises(FileExistsError):
+            mod._atomic_write_text(target, "overwrite attempt\n", fail_if_nonempty=True)
+        assert target.read_text(encoding="utf-8") == "line1\nline2\n"

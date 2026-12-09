@@ -587,3 +587,127 @@ def test_board_state_org_scan_tolerates_damaged_evidence(board_unit, tmp_path, m
     assert tree["artifacts"] == [{"path": "a", "size": 2, "sha256": "abc"}]
     assert tree["warnings"] == ["warn"]
 
+
+# ─── org 超时默认保活 + exit=0 回复捕获 ────────────────────────────────
+MODEL_OK = "alibaba-token-plan-cn/deepseek-v4.1-flash-1017"
+
+
+def _spawn_worker(org_env, run_id: str, extra: list[str] | None = None) -> dict:
+    out = org_env["tmp"] / "unit-report.md"
+    argv = [
+        "spawn", "worker", "-m", MODEL_OK, "-p", "write the report",
+        "--output", str(out), "--run", run_id,
+        "--run-root", str(org_env["runs_root"]), "--json",
+    ] + list(extra or [])
+    rc, payload = _run_cli(argv)
+    assert rc == 0, payload
+    return payload
+
+
+def _project_unit(org_env, run_id: str, unit_id: str) -> dict:
+    rc, payload = _run_cli([
+        "status", "--run", run_id,
+        "--run-root", str(org_env["runs_root"]), "--json",
+    ])
+    assert rc == 0, payload
+
+    def walk(node):
+        if node.get("unit_id") == unit_id:
+            return node
+        for child in node.get("children", []):
+            found = walk(child)
+            if found:
+                return found
+        return None
+
+    found = walk(payload["tree"])
+    assert found is not None, payload
+    return found
+
+
+def _make_expired(unit_dir: Path, seconds: int = 60) -> None:
+    spec_path = unit_dir / "spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["created_at"] = (datetime.now() - timedelta(seconds=seconds)).isoformat()
+    spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8", newline="\n")
+
+
+def test_unit_timeout_default_keeps_running_and_warns(org_env):
+    rr = str(org_env["runs_root"])
+    _, init = _run_cli(["init", "g", "--budget", "3", "--depth", "2",
+                        "--run-root", rr, "--json"])
+    run_id = init["run_id"]
+    spawned = _spawn_worker(org_env, run_id, ["--timeout", "10"])
+    unit_id = spawned["unit_id"]
+    unit_dir = Path(spawned["unit_dir"])
+    pid = ocsr_runtime._read_pid(unit_dir)
+
+    spec = json.loads((unit_dir / "spec.json").read_text(encoding="utf-8"))
+    assert spec["kill_on_timeout"] is False
+    assert int(spec["timeout_sec"]) == 10
+    _make_expired(unit_dir)
+
+    node = _project_unit(org_env, run_id, unit_id)
+    assert node["status"] == "running"
+    assert any(w.startswith("WARN:timeout_exceeded_still_running") for w in node["warnings"]), node
+    assert pid in org_env["fake"]["alive"], "默认不得 kill 仍运行的单元"
+
+    rc, waited = _run_cli([
+        "wait", unit_id, "--once", "--run", run_id,
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 0
+    assert waited["state"] == "running"
+    assert any(w.startswith("WARN:timeout_exceeded_still_running")
+               for w in waited["warnings"][unit_id])
+
+
+def test_unit_timeout_explicit_kill_on_timeout_still_terminates(org_env):
+    rr = str(org_env["runs_root"])
+    _, init = _run_cli(["init", "g", "--budget", "3", "--depth", "2",
+                        "--run-root", rr, "--json"])
+    run_id = init["run_id"]
+    spawned = _spawn_worker(org_env, run_id, ["--timeout", "10", "--kill-on-timeout"])
+    unit_id = spawned["unit_id"]
+    unit_dir = Path(spawned["unit_dir"])
+    pid = ocsr_runtime._read_pid(unit_dir)
+
+    spec = json.loads((unit_dir / "spec.json").read_text(encoding="utf-8"))
+    assert spec["kill_on_timeout"] is True
+    _make_expired(unit_dir)
+
+    node = _project_unit(org_env, run_id, unit_id)
+    assert node["status"] == "timed_out"
+    assert pid not in org_env["fake"]["alive"]
+
+
+def test_unit_exit_zero_no_output_captures_final_reply(org_env):
+    rr = str(org_env["runs_root"])
+    _, init = _run_cli(["init", "g", "--budget", "3", "--depth", "2",
+                        "--run-root", rr, "--json"])
+    run_id = init["run_id"]
+    spawned = _spawn_worker(org_env, run_id)
+    unit_id = spawned["unit_id"]
+    unit_dir = Path(spawned["unit_dir"])
+    output = org_env["tmp"] / "unit-report.md"
+
+    (unit_dir / "run.log").write_text(
+        json.dumps({"type": "text", "sessionID": "ses_org", "part": {
+            "type": "text", "messageID": "m1",
+            "text": "这是单元的最终回复，内容足够长，用于自动捕获落盘测试。"}},
+            ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    pid = ocsr_runtime._read_pid(unit_dir)
+    org_env["fake"]["alive"].discard(pid)
+    with (unit_dir / ocsr_runtime.START_MARKER_FILE).open("a", encoding="utf-8") as fh:
+        fh.write("exit=0\n")
+
+    node = _project_unit(org_env, run_id, unit_id)
+    assert node["status"] == "succeeded"
+    assert "WARN:captured_from_reply" in node["warnings"]
+    assert "内容足够长" in output.read_text(encoding="utf-8")
+    result = json.loads((unit_dir / "result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "succeeded"
+    assert "WARN:captured_from_reply" in result["warnings"]
+

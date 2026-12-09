@@ -72,6 +72,54 @@ def _write_utf8(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8", newline="\n")
 
 
+def atomic_write_text(
+    path: Path,
+    content: str,
+    *,
+    fail_if_nonempty: bool = False,
+) -> None:
+    """以唯一临时文件 + os.replace 原子写入 UTF-8（无 BOM）LF 文本。
+
+    写入前会剥离前导 UTF-8 BOM 并把 CRLF/CR 归一化为 LF。
+    ``fail_if_nonempty=True`` 时：若目标已存在且非空则抛 FileExistsError（绝不覆盖）；
+    若目标尚不存在则通过 ``O_CREAT|O_EXCL`` 独占创建，避免并发覆写刚落盘的真实产物。
+    """
+    normalized = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    data = normalized.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if fail_if_nonempty:
+        if path.is_dir():
+            raise IsADirectoryError(f"Target output path is a directory: {path}")
+        if path.exists():
+            if path.stat().st_size > 0:
+                raise FileExistsError(f"Refusing to overwrite non-empty file: {path}")
+        else:
+            try:
+                open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+                fd = os.open(str(path), open_flags)
+            except FileExistsError:
+                if path.is_file() and path.stat().st_size > 0:
+                    raise
+            else:
+                try:
+                    os.write(fd, data)
+                finally:
+                    os.close(fd)
+                return
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_bytes(data)
+        if fail_if_nonempty and path.is_file() and path.stat().st_size > 0:
+            raise FileExistsError(f"Refusing to overwrite non-empty file: {path}")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def atomic_write_json(path: Path, data: Any) -> None:
     """以唯一临时文件 + os.replace 原子写入 UTF-8 LF JSON。"""
     path.parent.mkdir(parents=True, exist_ok=True)
