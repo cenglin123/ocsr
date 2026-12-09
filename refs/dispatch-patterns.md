@@ -56,7 +56,7 @@
 
 该名称表示运行观测指纹，不证明模型或服务端死锁。遥测 `stall` 为看门狗超时分类；实际策略终止/交回依据与最后观测阶段见 worker 的 `diagnostic.json`，根因没有证据时为 `unknown`。stdout JSONL 与 stderr 分开保存；完整坏行与未完成尾行均可见，不以解析后的安静间隔冒充服务端停止活动。只读 `diagnose` 和显式会话元数据查询的限制见 [`docs/deployment.md`](../docs/deployment.md#运行诊断)。
 
-每个脱管或后台进程必须设硬阈值：有本机实测时为 `max(10 分钟, 1.5 × 该模型该角色实测单轮耗时)`；无样本时默认 15 分钟；单一大规模长任务可设 60 分钟。至少积累 5 次同类遥测样本才可调整默认模型或阈值。阈值到期后按 `--timeout-policy` 的解析结果处理，并如实记录；不得以无限轮询代替看护。
+每个脱管或后台进程必须设硬阈值：有本机实测时为 `max(10 分钟, 1.5 × 该模型该角色实测单轮耗时)`；无样本时默认 30 分钟；单一大规模长任务可设 60 分钟。默认总期限为 90 分钟（30 × (2 + 1)）。至少积累 5 次同类遥测样本才可调整默认模型或阈值。阈值到期后按 `--timeout-policy` 的解析结果处理，并如实记录；不得以无限轮询代替看护。
 
 手动终止前必须逐项记录：已达到该进程阈值、无派生子进程、日志尾部不显示正在执行、以及已评估中断副作用。只按目标 PID 终止，禁止按镜像名批量杀死兄弟 worker；中断后扫描残留并实跑项目验证。
 
@@ -64,13 +64,15 @@
 
 看门狗阈值是**检查期限**而非击杀期限：到期后 watcher 先取快照（PID 与进程身份指纹、进程树、session 绑定、最近 JSON 事件自身时间、工具/子代理状态、产物状态），再按 `--timeout-policy` 三选一，不立即强杀：
 
-- **有限续期**（`renewed`）：默认最多 1 次（`--max-renewals`），步长 `--renewal-minutes`；任何续期都不得延长总期限。
-- **层级上报**（`reported`）：进程保留，仅作为交回上层裁决的显式状态，watcher 不删除跟踪、不并发重派。
+- **有限续期**（`renewed`）：默认最多 2 次（`--max-renewals`），步长 `--renewal-minutes`；任何续期都不得延长总期限。
+- **层级上报**（`reported`，默认）：`--timeout-policy auto` 对所有角色都解析为 `hierarchical_report`——到期输出进程存活状态、已耗时、`run.log` 字节数与最近事件/工具摘要，保留进程并继续跟踪到总期限；主控可继续用 `monitor` 观察或显式终止。只有显式 `--timeout-policy leaf_kill` 才自动 kill。
 - **终止**（`stopped`/`timed_out`）：总期限到达后必须终止或交回上层。
 
 总期限为 `timeout × (max_renewals + 1)`，写入 `worker-state.json` 后不可变；worker 状态单向推进 `launched → running → inspection_due → renewed | reported | terminating → stopped | timed_out | landed`。日志字节增长本身不构成有效进展；无法证明状态时进入 `reported`/`timed_out`，不得并发重派。
 
 完成判定要求终止证据与产物验收同时成立：期望产物存在、非 0 字节（预存文件还须内容变化）且抽样验收通过。产物先出现而进程仍活跃时只记 `artifact_seen` 并继续看护；产物出现后进程非零退出仍按确定性失败处理。
+
+**`exit=0` 未写报告的两层兜底**：第一层默认开启且零额外模型调用——`run.log` 中最后一条 assistant 文本回复（按 `messageID` 合并同一消息的 `text` part）会原子写入缺失/为空的期望产物，并以 `captured_from_reply=true` / `outcome_detail=success:captured_from_reply` 诚实标注；worker 已写好的非空产物永不覆盖，检测到命名错位候选时也不捕获。第二层需显式 `--nudge-missing-output`——在回复为空或关闭捕获时，用原 `session_id` 受控续接一次（上限 1 次），ledger/telemetry 记录 `nudge_missing_output`，续接完成后照常验收。`ocsr_org.py` 的单元对账复用同一第一层捕获逻辑并记 `WARN:captured_from_reply`。
 
 ### session 绑定与恢复材料
 
@@ -317,7 +319,9 @@ opencode run "$(cat prompts/worker-01.txt)" -m <qualified-id>
   resume_session='<session id|>'
   resume_mode='<rework|recovery|>'
   rework_index=<n>
+  captured_from_reply=<$true|$false>
+  nudge_count=<n>
 } | ConvertTo-Json -Compress | Add-Content "$HOME/.ocsr/dispatch-log.jsonl"
 ```
 
-> 条件字段（`label`、`note`、`timeout_policy_*`、`forbid_paths`、`read_audit`、看门狗状态组、返工续接组）仅在非空或已触发时写入；`worker_state` 与期限在启动时先写 `launched`，随后由 `dispatch --watch` 的看护闭环推进；session 与恢复组由看护闭环产生，`resumed_from` / `resume_session` / `resume_mode` / `rework_index` 由 `--resume-from` 派发写入，含义见“失败看护与切换”与“接续原会话（返工）”。
+> 条件字段（`label`、`note`、`timeout_policy_*`、`forbid_paths`、`read_audit`、看门狗状态组、返工续接组、`captured_from_reply`、`nudge_count`）仅在非空或已触发时写入；`worker_state` 与期限在启动时先写 `launched`，随后由 `dispatch --watch` 的看护闭环推进；session 与恢复组由看护闭环产生，`resumed_from` / `resume_session` / `resume_mode` / `rework_index` 由 `--resume-from` 派发写入，含义见“失败看护与切换”与“接续原会话（返工）”。

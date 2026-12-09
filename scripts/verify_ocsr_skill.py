@@ -234,8 +234,8 @@ def check_dispatch_hardening(text):
         print("FAIL: C1 detached-dispatch mode missing")
         ok = False
     # C2 silent-stall failure mode + watchdog threshold
-    if "静默停滞" in text and "1.5" in text and "15 分钟" in text:
-        print("PASS: C2 silent-stall failure mode + watchdog threshold (15min)")
+    if "静默停滞" in text and "1.5" in text and "30 分钟" in text and "90 分钟" in text:
+        print("PASS: C2 silent-stall failure mode + watchdog threshold (30min / 90min total)")
     else:
         print("FAIL: C2 watchdog / silent-stall not found")
         ok = False

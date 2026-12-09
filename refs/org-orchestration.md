@@ -14,6 +14,8 @@
 
 可选收尾命令：`python scripts/ocsr_org.py close`（确认无活跃单元与未释放冻结额度后将 run 标为 `closed`）。所有命令支持 `--json` 输出；子单元运行环境自动注入 `OCSR_RUN_ID` / `OCSR_UNIT_ID` / `OCSR_UNIT_ROLE` / `OCSR_RUN_DIR` / `OCSR_ORG_RUNS_ROOT`，子编排器调用 `spawn` / `wait` / `status` 时无需重复手填 `--run` / `--parent` / `--run-root`。
 
+单元超时默认 `--timeout 5400`（90 分钟）。超期且进程仍运行时默认**不 kill**：单元保持 `running`，`status` / `wait` 的该单元 `warnings` 暴露 `WARN:timeout_exceeded_still_running`（含 `run.log` 字节数与最后活动时间），由主控决定继续等待或调用 `stop <unit_id>`；只有 `spawn --kill-on-timeout` 才按原逻辑终止并结算为 `timed_out`。`opencode` 单元 `exit=0` 但期望 `.md` 产物缺失/为空时，对账会从 `run.log` 提取最终回复原子落盘并记 `WARN:captured_from_reply`，随后照常验收。
+
 ## 退出码契约
 
 - `0`：命令执行成功（含 `wait` 有界到期返回 `state="running"`；单元自身失败通过 JSON 的 `status` 字段表达）

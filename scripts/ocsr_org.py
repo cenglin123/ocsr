@@ -60,7 +60,7 @@ CODEX_ALLOWLIST_PATH = Path.home() / ".ocsr" / "allowed-codex-models.json"
 
 VIRTUAL_ROOT_ID = "u0000-root"
 DEFAULT_MAX_DEPTH = 3
-DEFAULT_UNIT_TIMEOUT_SEC = 1800
+DEFAULT_UNIT_TIMEOUT_SEC = 5400
 DEFAULT_WAIT_TIMEOUT_SEC = 90
 MAX_WAIT_TIMEOUT_SEC = 100
 DEFAULT_POLL_INTERVAL_SEC = 1.0
@@ -471,6 +471,81 @@ def _unit_process_liveness(unit_dir: Path, table: dict[int, dict]) -> tuple[str,
     return status, pid, set()
 
 
+def _output_missing_or_empty(path: Path) -> bool:
+    try:
+        return (not path.is_file()) or path.stat().st_size == 0
+    except OSError:
+        return False
+
+
+def _capture_opencode_reply_to_output(unit_dir: Path, output: Path, created_ep: float = 0.0) -> bool:
+    """从 OpenCode run.log 的最终回复原子写入期望 .md 产物（与 dispatch 同一提取逻辑）。"""
+    if output.suffix.lower() not in {".md", ".txt"}:
+        return False
+    # 命名错位守卫：若同目录在单元启动后已出现其他非空同名类报告，不覆盖或伪造
+    if output.parent.is_dir() and created_ep > 0:
+        try:
+            for sib in output.parent.iterdir():
+                if (
+                    sib.is_file()
+                    and sib.name != output.name
+                    and sib.suffix.lower() == output.suffix.lower()
+                    and sib.stat().st_size > 0
+                    and sib.stat().st_mtime >= created_ep
+                ):
+                    return False
+        except OSError:
+            pass
+    try:
+        import ocsr_dispatch as _dispatch
+    except Exception:
+        return False
+    reply = _dispatch._extract_opencode_final_reply(unit_dir / "run.log")
+    if len(reply.strip()) < 20:
+        return False
+    try:
+        _runtime.atomic_write_text(
+            output,
+            reply if reply.endswith("\n") else reply + "\n",
+            fail_if_nonempty=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def _timeout_running_warning(unit_dir: Path, spec: dict[str, Any], now_ep: float) -> str | None:
+    """未启用 kill_on_timeout 时，超期仍运行单元的只读告警（含 run.log 大小与最后活动）。"""
+    if bool(spec.get("kill_on_timeout")):
+        return None
+    timeout_sec = int(spec.get("timeout_sec", DEFAULT_UNIT_TIMEOUT_SEC))
+    created_ep = _parse_iso_epoch(spec.get("created_at", ""))
+    if created_ep <= 0 or now_ep - created_ep <= timeout_sec:
+        return None
+    log_path = unit_dir / "run.log"
+    try:
+        st = log_path.stat()
+        size = st.st_size
+        last_activity = datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        size = 0
+        last_activity = "unknown"
+    return (f"WARN:timeout_exceeded_still_running:log_bytes={size},"
+            f"last_activity={last_activity}")
+
+
+def _apply_runtime_warnings(run_dir: Path, proj: dict[str, Any]) -> dict[str, Any]:
+    """把「超期仍运行」等运行态告警并入非终态单元的 warnings（只读投影，不落账本）。"""
+    now_ep = _now_epoch()
+    for uid, u in proj["units"].items():
+        if u["virtual"] or u["status"] in TERMINAL_STATUSES:
+            continue
+        warning = _timeout_running_warning(run_dir / "units" / uid, u["spec"], now_ep)
+        if warning and warning not in u["warnings"]:
+            u["warnings"].append(warning)
+    return proj
+
+
 def _release_worktree_lease_if_owned(runs_root: Path, run_id: str, unit_id: str, spec: dict[str, Any]) -> None:
     wt = spec.get("worktree_ref")
     if not isinstance(wt, dict) or not wt.get("toplevel"):
@@ -566,7 +641,7 @@ def _reconcile_run(
         for uid, u in proj["units"].items()
     )
     if not needs_work:
-        return proj
+        return _apply_runtime_warnings(run_dir, proj)
 
     table = _runtime._query_process_table()
     now_ep = _now_epoch()
@@ -628,6 +703,10 @@ def _reconcile_run(
                     error_reason = f"process_exited_nonzero:{marker_exit}"
             elif expired:
                 if liveness == "running":
+                    if not bool(spec.get("kill_on_timeout")):
+                        # 默认不 kill 仍在运行的进程：保持 running，交主控裁决。
+                        # status/wait 通过 _apply_runtime_warnings 暴露超期告警。
+                        continue
                     killed = _runtime.kill_process_tree_verified(uid, unit_dir)
                     new_status = "timed_out" if killed else "uncertain"
                     error_reason = f"timeout_exceeded:{timeout_sec}s" if killed else "timeout_kill_unverified"
@@ -677,6 +756,15 @@ def _reconcile_run(
                         warnings.append("WARN:orchestrator_mutated_repo")
 
             if new_status == "succeeded":
+                if spec.get("backend") == _backends.BACKEND_OPENCODE:
+                    # 第一层兜底：exit=0 但 .md 产物未写时，从最终回复自动捕获落盘。
+                    for exp in spec.get("expected_outputs") or []:
+                        ep = Path(exp)
+                        if ep.suffix.lower() != ".md" or not _output_missing_or_empty(ep):
+                            continue
+                        if _capture_opencode_reply_to_output(unit_dir, ep, created_ep=created_ep):
+                            warnings.append("WARN:captured_from_reply")
+                        break
                 for exp in spec.get("expected_outputs") or []:
                     ep = Path(exp)
                     if not ep.is_file() or ep.stat().st_size == 0:
@@ -758,7 +846,7 @@ def _reconcile_run(
                     })
                     _release_worktree_lease_if_owned(runs_root, run_dir.name, uid, u["spec"])
 
-        return _compute_run_projection(run_dir)
+        return _apply_runtime_warnings(run_dir, _compute_run_projection(run_dir))
 
 
 def _build_orchestrator_quickref_header(
@@ -920,6 +1008,7 @@ def _wait_loop(
                 "done_units": done_units,
                 "running_units": running_units,
                 "statuses": {uid: proj["units"][uid]["status"] for uid in unit_ids},
+                "warnings": {uid: proj["units"][uid]["warnings"] for uid in unit_ids},
                 "budget": proj["budget"],
             }
         remaining = deadline - time.monotonic()
@@ -1236,6 +1325,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             "budget_alloc": child_budget,
             "expected_outputs": expected_outputs,
             "timeout_sec": timeout_sec,
+            "kill_on_timeout": bool(getattr(args, "kill_on_timeout", False)),
             "allow_self_execute": bool(args.allow_self_execute),
             "spawn_warnings": spawn_warnings,
             "created_at": ts,
@@ -1375,7 +1465,17 @@ def cmd_wait(args: argparse.Namespace) -> int:
         once=bool(args.once),
         poll_interval=float(args.poll_interval),
     )
-    _emit(payload, as_json=args.json, text=f"state={payload['state']} done={payload['done_units']} running={payload['running_units']}")
+    warn_parts = [
+        f"{uid}:{','.join(ws)}"
+        for uid, ws in (payload.get("warnings") or {}).items()
+        if ws
+    ]
+    warn_suffix = f" warnings=[{'; '.join(warn_parts)}]" if warn_parts else ""
+    _emit(
+        payload,
+        as_json=args.json,
+        text=f"state={payload['state']} done={payload['done_units']} running={payload['running_units']}{warn_suffix}",
+    )
     return EXIT_OK
 
 
@@ -1413,6 +1513,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             "run_id": run_id,
             "unit_id": uid,
             "status": proj["units"][uid]["status"],
+            "warnings": proj["units"][uid]["warnings"],
             "spec": _load_unit_spec(run_dir, uid),
             "result": _runtime._read_json_object(unit_dir / "result.json"),
             "summary": _runtime._read_json_object(unit_dir / "summary.json"),
@@ -1636,6 +1737,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--artifact-mode", default=None)
     p_spawn.add_argument("--resume-from", default=None)
     p_spawn.add_argument("--timeout", type=int, default=DEFAULT_UNIT_TIMEOUT_SEC)
+    p_spawn.add_argument("--kill-on-timeout", action="store_true",
+                         help="单元超过 --timeout 且进程仍运行时自动终止（默认关闭：保留进程并在 status/wait 中告警）")
     p_spawn.add_argument("--reasoning-effort", default=None)
     p_spawn.add_argument("--wait", action="store_true", help="Spawn and wait (bounded) in one command")
     p_spawn.add_argument("--wait-timeout", type=float, default=DEFAULT_WAIT_TIMEOUT_SEC)

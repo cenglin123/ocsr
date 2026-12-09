@@ -59,8 +59,8 @@ if sys.platform == "win32":
 
 # ─── 常量 ────────────────────────────────────────────────────────────
 DEFAULT_STAGGER = 5       # 秒，多 worker 错峰间隔
-DEFAULT_TIMEOUT = 15      # 分钟，单个 worker 看门狗阈值
-DEFAULT_MAX_RENEWALS = 1  # 检查期限后的有限续期次数；总期限仍不可变
+DEFAULT_TIMEOUT = 30      # 分钟，单个 worker 看门狗阈值
+DEFAULT_MAX_RENEWALS = 2  # 检查期限后的有限续期次数；总期限仍不可变（默认 30×3=90 分钟）
 MAX_ATTEMPTS = 3          # 与 SKILL.md 的每 worker 失败重试总尝试上限一致
 MAX_REWORKS = 3           # 返工接续轮数上限（与失败重试分开计数）
 DISPATCH_LOG = Path.home() / ".ocsr" / "dispatch-log.jsonl"
@@ -166,13 +166,10 @@ SCOPE_VALUES = frozenset({SCOPE_TASK_ENVELOPE, SCOPE_OUTER, SCOPE_BLIND,
                           SCOPE_ULTRAVERGE, SCOPE_NONE})
 
 # 超时策略
-TIMEOUT_POLICY_LEAF_KILL = "leaf_kill"        # 到期自动 kill 进程
-TIMEOUT_POLICY_HIERARCHICAL_REPORT = "hierarchical_report"  # 层级 orchestrator：到期报告/alive，留进程供 commander 裁决
-TIMEOUT_POLICY_AUTO = "auto"                  # 默认：按角色自动解析
+TIMEOUT_POLICY_LEAF_KILL = "leaf_kill"        # 到期自动 kill 进程（显式选择）
+TIMEOUT_POLICY_HIERARCHICAL_REPORT = "hierarchical_report"  # 到期报告/alive，留进程供主控裁决
+TIMEOUT_POLICY_AUTO = "auto"                  # 默认：所有角色一律 report-first
 TIMEOUT_POLICY_VALUES = frozenset({TIMEOUT_POLICY_LEAF_KILL, TIMEOUT_POLICY_HIERARCHICAL_REPORT, TIMEOUT_POLICY_AUTO})
-
-# 层级角色：auto 策略下这些角色自动解析为 hierarchical_report
-_HIERARCHICAL_ROLE_PREFIXES = ("orchestrator", "planner", "commander", "ultraverge-initial", "arbiter")
 
 # 遥测字段集合（供验证脚本引用，与 _append_telemetry 写出的字段保持一致）
 # "required" = 始终存在, "optional" = 仅条件存在
@@ -213,6 +210,8 @@ TELEMETRY_FIELDS: dict[str, str] = {
     "resume_session": "optional",
     "resume_mode": "optional",
     "rework_index": "optional",
+    "captured_from_reply": "optional",
+    "nudge_count": "optional",
 }
 
 # 字节→token 近似系数（英文约 4 bytes/token，中文约 2-3 bytes/token）
@@ -399,18 +398,17 @@ def _sanitize_ledger_row(row: dict) -> dict:
 
 
 def _resolve_timeout_policy(policy: str, role: str) -> str:
-    """Resolve auto policy to concrete policy based on role.
+    """Resolve auto policy to concrete policy.
 
-    - Auto resolves to hierarchical_report for orchestrator-like roles,
-      leaf_kill for all others.
-    - Explicit policies (leaf_kill, hierarchical_report) pass through unchanged.
+    - ``auto`` is report-first for **every** role: the watchdog reports status
+      and keeps the process alive, leaving the continue/terminate decision to
+      the commander. A process that is still running is never killed silently.
+    - ``leaf_kill`` / ``hierarchical_report`` pass through unchanged; killing
+      now requires the explicit ``--timeout-policy leaf_kill`` opt-in.
     """
     if policy != TIMEOUT_POLICY_AUTO:
         return policy
-    role_lower = role.lower()
-    if any(role_lower.startswith(p) for p in _HIERARCHICAL_ROLE_PREFIXES):
-        return TIMEOUT_POLICY_HIERARCHICAL_REPORT
-    return TIMEOUT_POLICY_LEAF_KILL
+    return TIMEOUT_POLICY_HIERARCHICAL_REPORT
 
 
 # ─── 工具 ────────────────────────────────────────────────────────────
@@ -430,6 +428,7 @@ _native_path_str = _runtime._native_path_str
 _child_env_with_native_pwd = _runtime._child_env_with_native_pwd
 _pwsh_code = _runtime._pwsh_code
 _write_utf8 = _runtime._write_utf8
+_atomic_write_text = _runtime.atomic_write_text
 PID_FILE_NAME = _runtime.PID_FILE_NAME
 _spawn_windowless = _runtime._spawn_windowless
 
@@ -491,6 +490,41 @@ def _read_event_log(log_file: Path) -> tuple[list[dict], dict]:
     if quality["json_errors"] or quality["invalid_utf8_lines"] or quality["non_json_lines"]:
         quality["status"] = "damaged"
     return events, quality
+
+
+def _extract_opencode_final_reply(run_log: Path) -> str:
+    """提取 OpenCode JSONL 中最后一条 assistant 文本回复。
+
+    规则：按 ``part.messageID`` 归组 ``type == "text"`` 的 ``part.text``；
+    取最后一条有 messageID 的消息组并按出现顺序合并；若该组之后还有无
+    messageID 的文本，或全程没有 messageID，则退化为最后一条非空文本。
+    解析失败、空日志或只有空白文本时返回空串（调用方据此不落盘）。
+    """
+    events, _quality = _read_event_log(run_log)
+    groups: dict[str, list[str]] = {}
+    last_group_id = ""
+    last_text = ""
+    for event in events:
+        part = event.get("part") if isinstance(event.get("part"), dict) else None
+        source = part if part is not None else event
+        event_type = str(source.get("type") or event.get("type") or "").lower()
+        if event_type != "text":
+            continue
+        text = source.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        message_id = source.get("messageID") or source.get("message_id") or ""
+        message_id = message_id.strip() if isinstance(message_id, str) else ""
+        last_text = text
+        if message_id:
+            groups.setdefault(message_id, []).append(text)
+            last_group_id = message_id
+        else:
+            # 无 messageID 的文本无法与既有消息归并，按「最后一条文本」处理。
+            last_group_id = ""
+    if last_group_id and groups.get(last_group_id):
+        return "\n".join(groups[last_group_id]).strip()
+    return last_text.strip()
 
 
 def _detect_worker_backend(wd: Path) -> str:
@@ -1294,6 +1328,8 @@ def _append_telemetry(
     resume_session: str = "",
     resume_mode: str = "",
     rework_index: int | None = None,
+    captured_from_reply: bool | None = None,
+    nudge_count: int | None = None,
 ) -> None:
     now_ts = datetime.datetime.now().astimezone().isoformat()
     row = {
@@ -1351,6 +1387,10 @@ def _append_telemetry(
         row["resume_mode"] = resume_mode
     if rework_index is not None:
         row["rework_index"] = rework_index
+    if captured_from_reply is not None:
+        row["captured_from_reply"] = bool(captured_from_reply)
+    if nudge_count is not None:
+        row["nudge_count"] = nudge_count
     DISPATCH_LOG.parent.mkdir(parents=True, exist_ok=True)
     with DISPATCH_LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1662,6 +1702,8 @@ def _dispatch_batch(
     rework_index: int = 0,
     binding_cwd: str = "",
     diagnostic_session_db: Path | None = None,
+    capture_reply_fallback: bool = True,
+    nudge_missing_output: bool = False,
 ) -> int:
     """派发内核：**已解析完毕**的 worker 批次 → 退出码。
 
@@ -1911,7 +1953,9 @@ def _dispatch_batch(
                          max_renewals=max_renewals,
                          recovery_safe=recovery_safe,
                          attempt_index=attempt_index,
-                         diagnostic_session_db=diagnostic_session_db)
+                         diagnostic_session_db=diagnostic_session_db,
+                         capture_reply_fallback=capture_reply_fallback,
+                         nudge_missing_output=nudge_missing_output)
         _record_resume_session(parsed, ledger)
         if _collision_report(output_dir, snapshot_before, expected_names, ledger,
                               allow_overwrite=frozenset(allow_overwrite or ())):
@@ -1982,6 +2026,20 @@ def cmd_dispatch(args) -> int:
     artifact_mode_arg = getattr(args, "artifact_mode", None)
     work_dir_arg = getattr(args, "work_dir", None)
     exec_dir_preview = str(_resolve_execution_dir(Path(work_dir_arg) if work_dir_arg else None))
+
+    if getattr(args, "nudge_missing_output", False):
+        if not getattr(args, "watch", False):
+            print("❌ --nudge-missing-output 必须与 --watch 同时使用（脱管非监视模式无法执行补写续接）",
+                  file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
+        converge_env_active = any(
+            os.environ.get(v, "").strip()
+            for v in ("CONVERGE_RUN_ID", "CONVERGE_LEDGER", "CONVERGE_LEDGER_DIR", "OCSR_CONVERGE_LEDGER")
+        )
+        if getattr(args, "converge_invocation_id", "") or converge_env_active:
+            print("❌ converge 上下文中禁止使用 --nudge-missing-output（续接会消耗额外模型调用，须由上层预算门显式 reserve/settle）",
+                  file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
 
     # F3 修复：若传入 --resume-from，先解析恢复上下文拿到最终绑定执行目录，再校验输出边界。
     resume_from_arg = getattr(args, "resume_from", None)
@@ -2216,6 +2274,8 @@ def cmd_dispatch(args) -> int:
         binding_cwd=binding_cwd,
         diagnostic_session_db=(Path(args.diagnostic_session_db)
                                if getattr(args, "diagnostic_session_db", None) else None),
+        capture_reply_fallback=not bool(getattr(args, "no_capture_reply_fallback", False)),
+        nudge_missing_output=bool(getattr(args, "nudge_missing_output", False)),
     )
 
 
@@ -2267,6 +2327,118 @@ def _check_output_landed(
         return (landed, meta)
 
 
+def _output_missing_or_empty(output: Path) -> bool:
+    """期望产物是否缺失或 0 字节；非空既有文件一律不改写。"""
+    try:
+        return (not output.is_file()) or output.stat().st_size == 0
+    except OSError:
+        return False
+
+
+_CAPTURABLE_REPORT_SUFFIXES = frozenset({".md", ".txt"})
+
+
+def _try_capture_opencode_reply(
+    output: Path,
+    wd: Path,
+    *,
+    label: str,
+    snapshot_before: dict[str, tuple[int, int]] | None,
+    enabled: bool = True,
+) -> bool:
+    """第一层兜底：从 OpenCode run.log 的最终回复原子落盘到期望报告产物。
+
+    仅在以下条件全部成立时写入，否则返回 False 并保持原有失败语义：
+    - 未显式关闭（``--no-capture-reply-fallback``）；
+    - 后端为 opencode；
+    - 期望产物是报告文本（`.md`/`.txt`，绝不伪造 `done.marker` 等完成凭据）；
+    - 期望产物缺失或为空（已写好的非空产物绝不覆盖）；
+    - 输出目录没有疑似命名错位的新产物（避免覆盖真实产物）；
+    - 提取到的回复 strip 后长度 ≥ 20 字符。
+    """
+    if not enabled or output.suffix.lower() not in _CAPTURABLE_REPORT_SUFFIXES:
+        return False
+    if not _output_missing_or_empty(output):
+        return False
+    if _detect_worker_backend(wd) != _backends.BACKEND_OPENCODE:
+        return False
+    if _detect_name_mismatch(output, snapshot_before or {}, label):
+        return False
+    reply = _extract_opencode_final_reply(wd / "run.log")
+    if len(reply.strip()) < 20:
+        return False
+    try:
+        _atomic_write_text(
+            output,
+            reply if reply.endswith("\n") else reply + "\n",
+            fail_if_nonempty=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def _nudge_missing_output(
+    p: dict,
+    *,
+    wd: Path,
+    session_id: str,
+    output: Path,
+    timeout_sec: float,
+) -> bool:
+    """第二层兜底：用原 session_id 发起一次受控续接，要求补写报告文件。
+
+    复用首轮已校验的内存模型配置，传绝对输出路径，超时时强制验证终止续接进程树，
+    避免父派发结案后留下孤儿续接进程。
+    """
+    if not _SESSION_ID_RE.fullmatch(session_id or ""):
+        return False
+    nudge_dir = wd / "nudge-1"
+    if nudge_dir.exists():
+        return False
+    nudge_dir.mkdir(parents=True, exist_ok=True)
+    abs_output = str(output.resolve())
+    prompt = (
+        "你已正常退出，但未在规定路径写入报告文件："
+        f"`{abs_output}`。请立即调用 Write 工具将完整报告写入该路径，不要修改其他文件。\n"
+    )
+    _write_utf8(nudge_dir / "prompt.txt", prompt)
+    model = str(p.get("model") or "").strip()
+    if not model:
+        return False
+    exec_dir = str(p.get("execution_dir") or Path.cwd())
+    exec_cfg = _backends.ExecutionConfig(
+        backend=_backends.BACKEND_OPENCODE,
+        cli_model=model,
+        provider=model.split("/", 1)[0] if "/" in model else "unknown",
+        family="",
+        work_dir=exec_dir,
+    )
+    cwd_literal = _native_path_str(exec_dir).replace("'", "''")
+    adapter = _backends.get_backend_adapter(_backends.BACKEND_OPENCODE)
+    cmd_fragment = adapter.build_command_fragment(
+        exec_cfg,
+        label=f"{p.get('label', 'worker')}-nudge",
+        cwd_literal=cwd_literal,
+        resume_session=session_id,
+    )
+    _write_utf8(
+        nudge_dir / "launcher.ps1",
+        _pwsh_code("", cwd=exec_dir, backend=_backends.BACKEND_OPENCODE, command_line=cmd_fragment),
+    )
+    _launch_worker(nudge_dir)
+    deadline = time.monotonic() + max(15.0, float(timeout_sec))
+    while time.monotonic() < deadline:
+        exit_code = _read_start_marker_exit(nudge_dir / "start.marker")
+        if exit_code is not None:
+            return exit_code == 0
+        if (nudge_dir / "error.log").is_file():
+            return False
+        time.sleep(min(5.0, max(0.2, deadline - time.monotonic())))
+    _kill_worker(f"{p.get('label', 'worker')}-nudge", nudge_dir)
+    return False
+
+
 def _watch_loop(
     parsed: list[dict],
     start_times: list[float],
@@ -2290,6 +2462,8 @@ def _watch_loop(
     recovery_safe: bool = False,
     attempt_index: int = 1,
     diagnostic_session_db: Path | None = None,
+    capture_reply_fallback: bool = True,
+    nudge_missing_output: bool = False,
 ) -> int:
     """双监视：产物落盘 + 进程存活（start.marker exit 行）。
 
@@ -2307,6 +2481,7 @@ def _watch_loop(
     failed: set[int] = set()
     timed_out: set[int] = set()
     warned_stall: set[int] = set()
+    nudged: set[int] = set()
     # 每 worker 独立 deadline（口径已定：不是全局 max(start_times) 重算）。
     renewal_minutes = timeout_min if renewal_minutes is None else renewal_minutes
     total_timeout_min = (timeout_min * (max_renewals + 1)
@@ -2345,6 +2520,86 @@ def _watch_loop(
 
     def _settled() -> int:
         return len(landed) + len(failed) + len(timed_out)
+
+    def _finish_landed(
+        i: int,
+        p: dict,
+        wd: Path,
+        output: Path,
+        land_meta: dict,
+        *,
+        captured_from_reply: bool = False,
+    ) -> None:
+        """统一落盘收口：ledger/telemetry/worker-state 一处写，避免两套语义。"""
+        elapsed = (time.time() - start_times[i]) / 60
+        verdict = ""
+        fm = _parse_frontmatter(output)
+        if fm and fm.get("verdict"):
+            verdict = f", verdict={fm['verdict']}"
+        # 读路径审计（--forbid-paths 指定时）：报告机制，不改变退出码
+        read_audit = ""
+        if forbid_paths:
+            read_audit, violation = _audit_output_reads(output, forbid_paths)
+            if read_audit == "violated":
+                audit_detail = f"violated({violation})"
+            elif read_audit == "unavailable":
+                audit_detail = "unavailable(报告未含 reads 段)"
+            else:
+                audit_detail = "clean"
+            print(f"[ocsr] 读路径审计: {p['label']} {audit_detail}")
+        size = output.stat().st_size
+        cost_info = _lookup_model_cost(p["model"])
+        ce = _estimate_cost(p.get("prompt_size_bytes", 0), size,
+                            cost_info["input"], cost_info["output"])
+        _append_telemetry(
+            p["model"], _normalize_role(role or ""), "detached", "success",
+            round(elapsed, 1), size,
+            prompt_size_bytes=p.get("prompt_size_bytes", 0),
+            response_size_bytes=size,
+            model_cost_input=cost_info["input"],
+            model_cost_output=cost_info["output"],
+            cost_estimate=ce,
+            task_id=task_id or "", label=p.get("label", ""),
+            plan_ref=plan_ref or "",
+            scope=scope or "", blocking_chain=blocking_chain or [],
+            timeout_policy_requested=timeout_policy_requested,
+            timeout_policy_resolved=timeout_policy,
+            forbid_paths=len(forbid_paths or []),
+            read_audit=read_audit,
+            outcome_detail="success:captured_from_reply" if captured_from_reply else "",
+            captured_from_reply=True if captured_from_reply else None,
+            **_resume_row_fields(p),
+        )
+        landed_row: dict[str, object] = {
+            "event": "landed", "label": p["label"], "model": p["model"],
+            "output": str(output), "bytes": size,
+            "wall_min": round(elapsed, 1),
+            "pre_existed": land_meta.get("pre_existed", False),
+            "change": land_meta.get("change", True),
+            "attempt_index": attempt_index,
+            **_resume_row_fields(p),
+        }
+        if captured_from_reply:
+            landed_row["captured_from_reply"] = True
+        if converge_invocation_id:
+            landed_row["converge_invocation_id"] = converge_invocation_id
+        if target_round is not None:
+            landed_row["target_round"] = target_round
+        if land_meta.get("pre_existed"):
+            landed_row["size_before"] = land_meta["size_before"]
+            landed_row["mtime_ns_before"] = land_meta["mtime_ns_before"]
+        if fm and fm.get("verdict"):
+            landed_row["verdict"] = fm["verdict"]
+        _append_dispatch_ledger(ledger, landed_row)
+        if captured_from_reply:
+            print(f"[ocsr] ✓ {p['label']} 期望产物未直接写入，已从最终回复自动捕获落盘 → {output}")
+        print(f"[ocsr] ✅ {p['label']} 落盘 ({size}B, {elapsed:.1f}min{verdict}{_landed_session_note(wd)})")
+        landed.add(i)
+        state = _read_json_object(wd / WORKER_STATE_FILE) or {}
+        state.update({"state": "landed", "artifact_state": "landed"})
+        if captured_from_reply:
+            state["captured_from_reply"] = True
+        _write_worker_state(wd, state)
 
     while True:
         now = time.time()
@@ -2389,64 +2644,7 @@ def _watch_loop(
                 _write_worker_state(wd, state)
                 print(f"[ocsr] 👁️ {p['label']} 产物已出现，等待进程结束后验收")
             if is_landed and exit_code == 0 and not error_file.is_file():
-                elapsed = (now - start_times[i]) / 60
-                verdict = ""
-                fm = _parse_frontmatter(output)
-                if fm and fm.get("verdict"):
-                    verdict = f", verdict={fm['verdict']}"
-                # 读路径审计（--forbid-paths 指定时）：报告机制，不改变退出码
-                read_audit = ""
-                if forbid_paths:
-                    read_audit, violation = _audit_output_reads(output, forbid_paths)
-                    if read_audit == "violated":
-                        audit_detail = f"violated({violation})"
-                    elif read_audit == "unavailable":
-                        audit_detail = "unavailable(报告未含 reads 段)"
-                    else:
-                        audit_detail = "clean"
-                    print(f"[ocsr] 读路径审计: {p['label']} {audit_detail}")
-                cost_info = _lookup_model_cost(p["model"])
-                ce = _estimate_cost(p.get("prompt_size_bytes", 0), output.stat().st_size,
-                                    cost_info["input"], cost_info["output"])
-                _append_telemetry(p["model"], _normalize_role(role or ""), "detached", "success",
-                                  round(elapsed, 1), output.stat().st_size,
-                                  prompt_size_bytes=p.get("prompt_size_bytes", 0),
-                                  response_size_bytes=output.stat().st_size,
-                                  model_cost_input=cost_info["input"],
-                                  model_cost_output=cost_info["output"],
-                                  cost_estimate=ce,
-                                  task_id=task_id or "", label=p.get("label", ""),
-                                  plan_ref=plan_ref or "",
-                                  scope=scope or "", blocking_chain=blocking_chain or [],
-                                  timeout_policy_requested=timeout_policy_requested,
-                                  timeout_policy_resolved=timeout_policy,
-                                  forbid_paths=len(forbid_paths or []),
-                                  read_audit=read_audit,
-                                  **_resume_row_fields(p))
-                landed_row: dict[str, object] = {
-                    "event": "landed", "label": p["label"], "model": p["model"],
-                    "output": str(output), "bytes": output.stat().st_size,
-                    "wall_min": round(elapsed, 1),
-                    "pre_existed": land_meta.get("pre_existed", False),
-                    "change": land_meta.get("change", True),
-                    "attempt_index": attempt_index,
-                    **_resume_row_fields(p),
-                }
-                if converge_invocation_id:
-                    landed_row["converge_invocation_id"] = converge_invocation_id
-                if target_round is not None:
-                    landed_row["target_round"] = target_round
-                if land_meta.get("pre_existed"):
-                    landed_row["size_before"] = land_meta["size_before"]
-                    landed_row["mtime_ns_before"] = land_meta["mtime_ns_before"]
-                if fm and fm.get("verdict"):
-                    landed_row["verdict"] = fm["verdict"]
-                _append_dispatch_ledger(ledger, landed_row)
-                print(f"[ocsr] ✅ {p['label']} 落盘 ({output.stat().st_size}B, {elapsed:.1f}min{verdict}{_landed_session_note(wd)})")
-                landed.add(i)
-                state = _read_json_object(wd / WORKER_STATE_FILE) or {}
-                state.update({"state": "landed", "artifact_state": "landed"})
-                _write_worker_state(wd, state)
+                _finish_landed(i, p, wd, output, land_meta)
                 continue
 
             # 检查启动错误
@@ -2490,19 +2688,86 @@ def _watch_loop(
                 # `exit=0 且期望产物未落盘` 是第四条终结路径（§五 越界写入/路径碰撞的指纹）：
                 # 历史上它与非零退出走同一分支却被记为 landed，是「失败表现为成功」的主要来源。
                 if exit_code == 0:
-                    od = "error:exit_0_no_artifact"
-                    reason = "opencode_exit_0_no_artifact"
-                    human = (f"[ocsr] ❌ {p['label']} opencode 正常退出 (exit=0) 但期望产物未落盘"
-                             f" → 优先怀疑写入路径错误（见收口的 path_anomaly 记录）")
-                    # 失败语义分层：产物可能落盘为其他文件名（prompt 写死路径与
-                    # --output-pattern 不一致）——与「0 产物」是两类失败，处置不同
+                    # 先做两层兜底：最终回复自动捕获（默认）→ 显式 nudge 续接（可选）。
                     mismatch = _detect_name_mismatch(output, snapshot_before, p["label"])
+                    if not mismatch:
+                        capture_before: tuple[int, int] | None = None
+                        if output.is_file():
+                            try:
+                                st = output.stat()
+                                capture_before = (st.st_size, st.st_mtime_ns)
+                            except OSError:
+                                capture_before = None
+                        if _try_capture_opencode_reply(
+                            output, wd, label=p["label"],
+                            snapshot_before=snapshot_before,
+                            enabled=capture_reply_fallback,
+                        ):
+                            capture_meta: dict[str, object] = {
+                                "pre_existed": capture_before is not None,
+                                "change": True,
+                            }
+                            if capture_before is not None:
+                                capture_meta["size_before"] = capture_before[0]
+                                capture_meta["mtime_ns_before"] = capture_before[1]
+                            _finish_landed(
+                                i, p, wd, output, capture_meta,
+                                captured_from_reply=True,
+                            )
+                            continue
+                        if (nudge_missing_output and i not in nudged
+                                and not converge_invocation_id
+                                and _output_missing_or_empty(output)
+                                and _detect_worker_backend(wd) == _backends.BACKEND_OPENCODE):
+                            session_status, session_id = _read_session_binding(wd)
+                            if (session_status == "available" and session_id
+                                    and _SESSION_ID_RE.fullmatch(session_id)):
+                                nudged.add(i)
+                                _append_dispatch_ledger(ledger, {
+                                    "event": "nudge_missing_output",
+                                    "label": p["label"], "model": p["model"],
+                                    "session_id": session_id, "output": str(output.resolve()),
+                                    "attempt_index": attempt_index,
+                                    **_resume_row_fields(p),
+                                })
+                                _append_telemetry(
+                                    p["model"], _normalize_role(role), "detached", "nudge",
+                                    round(elapsed, 1), 0,
+                                    "worker exit=0 without expected output; one controlled continuation",
+                                    prompt_size_bytes=p.get("prompt_size_bytes", 0),
+                                    task_id=task_id, label=p.get("label", ""),
+                                    plan_ref=plan_ref, scope=scope,
+                                    blocking_chain=blocking_chain,
+                                    outcome_detail="reported:nudge_missing_output",
+                                    nudge_count=1,
+                                    **_resume_row_fields(p),
+                                )
+                                print(f"[ocsr] ↻ {p['label']} exit=0 但产物未落盘，"
+                                      f"用原 session 受控续接一次（nudge 1/1）")
+                                remaining_budget_sec = max(15.0, min(180.0, total_deadlines[i] - time.time()))
+                                nudge_ok = _nudge_missing_output(
+                                    p, wd=wd, session_id=session_id, output=output,
+                                    timeout_sec=remaining_budget_sec,
+                                )
+                                if nudge_ok:
+                                    nudged_landed, nudged_meta = _check_output_landed(
+                                        output, snapshot_before)
+                                    if nudged_landed:
+                                        _finish_landed(i, p, wd, output, nudged_meta)
+                                        continue
+                                print(f"[ocsr] ⚠️ {p['label']} 续接已完成但仍未写入期望产物"
+                                      f" → 按确定性失败收口")
                     if mismatch:
                         od = "error:exit_0_name_mismatch"
                         reason = "opencode_exit_0_name_mismatch"
                         human = (f"[ocsr] ⚠️ {p['label']} 期望产物未落盘，但检测到疑似产物"
                                  f"命名与 pattern 不符：{', '.join(mismatch[:5])}"
                                  f"（产物或已有效落盘——先核对文件名再判定，勿按 0 产物重派）")
+                    else:
+                        od = "error:exit_0_no_artifact"
+                        reason = "opencode_exit_0_no_artifact"
+                        human = (f"[ocsr] ❌ {p['label']} opencode 正常退出 (exit=0) 但期望产物未落盘"
+                                 f" → 优先怀疑写入路径错误（见收口的 path_anomaly 记录）")
                 else:
                     od = _parse_outcome_detail("error", exit_code=exit_code, log_text=log_text)
                     reason = f"opencode_exit_{exit_code}"
@@ -2640,8 +2905,18 @@ def _watch_loop(
                     "attempt_index": attempt_index,
                     **_resume_row_fields(p),
                 })
-                print(f"[ocsr] ⏰ {p['label']} 检查期限到达，报告/{process_status}；"
-                      f"继续跟踪至总期限")
+                tool = snapshot.get("tool_status") or {"status": "not_observed"}
+                tool_summary = f"{tool.get('tool', 'unknown')}/{tool.get('status', 'unknown')}"
+                print(
+                    f"[ocsr] ⏰ {p['label']} 检查期限到达（{timeout_min}min）："
+                    f"进程={process_status}，已耗时={elapsed:.1f}min，"
+                    f"run.log={log_size}B，事件数={snapshot.get('json_event_count', 0)}，"
+                    f"最近事件={snapshot.get('last_json_event') or 'none'}，"
+                    f"最近工具={tool_summary}，仍有新进展={has_progress}。"
+                    f"按 hierarchical_report 策略不自动 kill，继续跟踪至总期限 "
+                    f"（{total_timeout_min}min）；主控可继续用 `monitor` 观察，"
+                    f"或显式终止该进程。"
+                )
                 continue
             if timeout_policy == TIMEOUT_POLICY_LEAF_KILL:
                 diagnostic.update({
@@ -3640,9 +3915,14 @@ def main():
                              "--watch 路径执行")
     p_disp.add_argument("--timeout-policy", choices=sorted(TIMEOUT_POLICY_VALUES),
                         default=TIMEOUT_POLICY_AUTO,
-                        help=f"超时行为策略: {TIMEOUT_POLICY_AUTO}=按角色自动解析（默认），"
-                             f"{TIMEOUT_POLICY_LEAF_KILL}=到期 kill 进程，"
+                        help=f"超时行为策略: {TIMEOUT_POLICY_AUTO}=默认所有角色都先报告并保留进程，"
+                             f"交主控裁决；{TIMEOUT_POLICY_LEAF_KILL}=显式选择到期 kill 进程；"
                              f"{TIMEOUT_POLICY_HIERARCHICAL_REPORT}=报告/alive 保留进程供 commander 裁决")
+    p_disp.add_argument("--nudge-missing-output", action="store_true",
+                        help="exit=0 且期望产物仍缺失时，用原 session 受控续接一次（上限 1 次，"
+                             "ledger/telemetry 记录 nudge_missing_output）")
+    p_disp.add_argument("--no-capture-reply-fallback", action="store_true",
+                        help="关闭「期望产物缺失时从最终回复自动捕获落盘」的默认兜底（默认开启，零额外模型调用）")
     p_disp.add_argument("--progress", action="store_true", help="输出细粒度过程信息（已就绪/错峰/恢复交回等；启动、落盘、失败、超时等关键生命周期行默认输出）")
     p_disp.add_argument("--work-dir", help="worker 执行目录（opencode --dir，默认 dispatcher 当前目录）；派发目录位置由 --dispatch-root 决定")
     p_disp.add_argument("--dispatch-root", help="派发目录父目录（默认 $TEMP）；仅影响 launcher/日志等证据的存放位置")

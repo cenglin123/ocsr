@@ -1,9 +1,10 @@
 # 当前状态与交接
 
-更新时间：2026-11-27
+更新时间：2026-12-09
 
 ## 当前状态
 
+- 2026-12-09 超时默认改为 report-first，并补两层 `exit=0` 未写报告兜底：`DEFAULT_TIMEOUT=30`、`DEFAULT_MAX_RENEWALS=2`（默认总期限 90 分钟），`ocsr_org.py` 单元默认 `timeout=5400` 秒；`--timeout-policy auto` 对所有角色一律解析为 `hierarchical_report`（到期只报告进程存活/耗时/日志大小/最近事件并继续跟踪，不自动 kill；kill 需显式 `leaf_kill`）。dispatch 默认从 `run.log` 最终 assistant 文本回复原子补写缺失产物（`captured_from_reply` / `outcome_detail=success:captured_from_reply`），可选 `--nudge-missing-output` 用原 session 续接一次（ledger/telemetry 记 `nudge_missing_output`）；`ocsr_org.py` 单元对账复用捕获逻辑并记 `WARN:captured_from_reply`，超期运行默认保活并在 `status`/`wait` 告警 `WARN:timeout_exceeded_still_running`，仅 `spawn --kill-on-timeout` 终止。`SKILL.md`、`verify_ocsr_skill.py` 与 `refs/dispatch-patterns.md` / `refs/org-orchestration.md` 同步。验证：548 passed、verify 13/13、audit 退出码 0、`git diff --check` 干净。
 - 2026-11-27 dsh 0.2.2-rc.5 复核：rc.5 宿主包下 `evaluatePluginCompatibility` 对 `dsh-ocsr@0.2.1` 返回可兼容，`tests/adapter` 11/11 通过；适配层相对上次安装只新增 `lib/tool-ocsr.js` 的 `backend/sandbox/reasoning_effort/artifact_mode` 形参与 `backend=opencode` 以外的 fail-closed 守卫。桌面 profile 原锁在 `be977bc`，已 remove + 重新安装到最新提交 `16aacd8`（installed lib 哈希与仓库一致），`ocsr-skill`/`ocsr-tools` 在 rc.5 下 active；实机 smoke：`backend=codex` 返回 `code 4` 且未派发。
 - 2026-11-26 单元组合式 CLI 调度框架与只读组织树看板（Phase 1/2/3）已落地：计划见 `docs/plans/active/20261126-composable-cli-orchestrator.md`，使用手册见 `refs/org-orchestration.md`。抽离共享底层 `scripts/ocsr_runtime.py`（进程表身份校验、验证式进程树终止、Windows `KILL_ON_JOB_CLOSE` launcher 生成、OS 文件锁与原子写，`ocsr_dispatch.py` 零语义变更复用）；新增 `scripts/ocsr_org.py`（面向 Agent 的 5 条核心命令 `init/spawn/wait/status/stop` + `close`，自动识别 `opencode`/`codex`、自动承接环境上下文、后端静默执行三段预算守恒、跨 run 规范工作树写租约、两级幂等、启动宽限期与读时惰性对账，Phase 1 对 `converge` 上下文 fail-closed 禁用）；升级 `scripts/ocsr_board.py` 与 `scripts/board/index.html`（新增只读组织树扫描、`GET /api/org-unit` 节点详情接口与防路径穿越/符号链接校验、前端「组织树 / 单次派发」双 Tab 与右侧详情抽屉）。验证：`pytest tests/ -q` 534 passed（含 17 项 `test_ocsr_org.py` 与真实 Windows 两级嵌套 Job 实测）、`verify_ocsr_skill.py` 全过、`audit.py check` 13/13、`node --check` 通过、真实双后端递归狗食（`opencode` deepseek 子编排 → `opencode` worker + `codex` 只读 `gpt-6.2-sol` reviewer）一次闭环。`SKILL.md` / `docs/overview.md` 治理正文未动（留待独立 `ultraverge`）。
 
