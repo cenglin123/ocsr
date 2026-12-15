@@ -26,7 +26,7 @@ const sandbox = makeSandbox();
 const requireAdapterTests = process.env.OCSR_REQUIRE_ADAPTER_TESTS === "1";
 const skipReason =
   sandbox === null
-    ? "no local dsh >= 0.2.2 runtime found (set DSH_RUNTIME_ROOT)"
+    ? "no local dsh runtime on a supported line found (0.2.2-rc.1+ or 0.3.0-rc.2+; set DSH_RUNTIME_ROOT)"
     : pythonProbe.error || pythonProbe.status !== 0
       ? `python interpreter ${JSON.stringify(python)} is unavailable`
       : null;
@@ -178,19 +178,22 @@ if (skipReason !== null) {
   });
 
   // The native root registry (`setRoot`) and its package arrive with
-  // 0.2.3-alpha.2; the 0.2.2 line has no `dsh-tool-registry-native` to mount.
+  // 0.2.3-alpha.3: the `v0.2.3-alpha.2/tool-registry-roots` guide describes
+  // the alpha.2 -> alpha.3 change, and `dsh-base@0.2.3-alpha.2` still depends
+  // on the old `dsh-tool-executor-native`. The 0.2.2 line has no
+  // `dsh-tool-registry-native` to mount.
   const hostSemver = loadSemver(sandbox.host.packagesRoot);
   const needsToolRegistryRoots =
-    hostSemver !== null && hostSemver.gte(sandbox.host.version, "0.2.3-alpha.2");
+    hostSemver !== null && hostSemver.gte(sandbox.host.version, "0.2.3-alpha.3");
   test(
     "ocsr_dispatch registers with the real host ToolsService registry",
     {
-      // From 0.2.3-alpha.2 on, the native root is the real contract and must
+      // From 0.2.3-alpha.3 on, the native root is the real contract and must
       // be present: a missing package then fails the import instead of
       // silently skipping the check.
       skip: needsToolRegistryRoots
         ? false
-        : "dsh 0.2.2 line has no tool-registry-native root (introduced in 0.2.3-alpha.2)",
+        : "dsh 0.2.2 line has no tool-registry-native root (package starts at 0.2.3-alpha.3)",
     },
     async () => {
       // Unlike `registerTool` (a stub hosting the definition), this mounts the
