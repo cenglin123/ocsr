@@ -22,10 +22,11 @@
 #### 变更内容
 - PR #44 合并为 `6cd23ba` 后，通过桌面应用插件管理器 `remove_bundle(dsh-ocsr)` + `install_bundle(github:cenglin123/ocsr)`：安装 `dsh-ocsr@0.3.0`，pnpm-lock 固定在 `6cd23ba3a7f175f5a396a456fdc0f396967dc3ca`（当次 main HEAD）。
 - 安装副本与仓库 SHA-256 一致：`package.json`、`cordis.patch.yml`、`lib/index.js`、`lib/model-gate.js`、`lib/tool-ocsr.js`、`SKILL.md`、`refs/dsh-integration.md`。
+- docs PR #45 合并为 `79cac8f` 后再次 `remove_bundle(dsh-ocsr)` + `install_bundle(github:cenglin123/ocsr)`，pnpm-lock 最终固定在 `79cac8f7b40eb329ce947f12af05d22975122c3c`（当次 main HEAD，代码自 `6cd23ba` 起未变）；此时 installed 的 `package.json`、`cordis.patch.yml`、`lib/*.js`、`SKILL.md`、`refs/dsh-integration.md` 与仓库 SHA-256 全部一致（`docs/` 不在 npm 包 `files` 内）。
 - `plugin_manager list_bundles`：`dsh-ocsr` `version=0.3.0`、`enabled=true`、`installed=true`、source=`github:cenglin123/ocsr`、rows=`ocsr-skill`/`ocsr-tools`、无 error；`list_plugins`：`include:ocsr-skill`、`include:ocsr-tools` 均 `enabled=true`、`fiberPhase=active`。
 - 运行会话实时刷新：技能目录新增 `ocsr`，模型工具表出现 `ocsr_dispatch`（含 `backend`/`sandbox`/`reasoning_effort`/`artifact_mode` 新形参）。
 - 实机 smoke：`ocsr_dispatch(worker="p.md|vendor/model|L", output_dir=<临时目录>, backend="codex")` 返回 stderr `dsh ocsr-tools currently supports only backend=opencode (got backend=codex)`、`[ok: false] [exit code: 4]`，输出目录未创建（未派发）。
-- 本记录为仅文档提交；桌面 profile 仍锁定在代码提交 `6cd23ba`，与随后 main HEAD 的差异仅为文档。
+- 本记录（PR #46）为仅文档提交；桌面 profile 已锁定在 `79cac8f`，其后 main 的差异仅为文档。
 
 #### 迁移影响
 - 0.3.0-rc.2 下 OCSR 已在桌面 profile 恢复可用；其他以 git 源安装 OCSR 的 profile 仍需各自 `remove` + `add`（desktop 只能在桌面应用插件管理器操作）以越过版本门并重新解析到新提交。
