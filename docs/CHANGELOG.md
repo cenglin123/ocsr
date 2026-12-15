@@ -10,12 +10,25 @@
 - `package.json`：包版本 `0.2.1 → 0.3.0`；`engines.dsh ^0.2.2-rc.1 || ^0.3.0-rc.2`。host evaluator 使用 `semver.satisfies(..., { includePrerelease: true })`：接受 0.2.2-rc.1 起的 0.2.x 线与 0.3.0-rc.2 起的 0.3.x 线（含 `0.2.3-alpha.*`、`0.3.1-alpha.1` 这类中间预发布）；拒绝 0.2.1 及更早、0.2.2-rc.0、0.3.0-rc.1、0.4.0（含 `0.4.0-alpha.1`）。逐项实测的宿主为 `0.2.2-rc.5` 与 `0.3.0-rc.2`。`@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-tools` peer 同步为双线范围（`cordis ^4.1.0` 已含 4.2.0、`schemastery ^3.19.0` 已含 3.20.0）。
 - `tests/adapter`：版本门测试改为对两条支持线的接受/拒绝边界（含 includePrerelease 语义）逐一断言；新增“真实 `ToolsService` + `@deepseek-ai/dsh-tool-registry-native` 下 `ocsr_dispatch` 可被 `ctx.tools.getAll()` 列出并执行拒绝路径”的注册回归（0.3 根注册表契约；仅 0.2.x 按能力 skip，0.3 线缺包会失败）；新增“真实 profile loader（`loadProfileDirectory`/`composeEntries`/`resolvePluginResource`）加载 bundle 并解析两个 entry”的回归；`host.mjs` 的自动探测改用包自身 `engines.dsh` + 宿主 `semver`（`includePrerelease: true`）过滤候选。rc.2 宿主包下 **13/13 通过**（PATH Node v25.2.0 与桌面内置 Node v24.22.3 各一次）；0.2.2-rc.5 宿主包下 **12 passed + 1 skipped**（原 11 项继续全过，bundle loader 项在 rc.5 也通过）。
 - `README.md`、`refs/dsh-integration.md`、`docs/deployment.md`、`docs/audit-checklist.md`、`docs/CURRENT.md` 同步双线支持范围、升级指南核对结论、rc.2 实测证据、rc.2 preset 名单（`chat`/`cordis`/`minimal`/`ptc`/`standard`，其中 `minimal` 与 `chat` 不挂载 `tool-skill`）以及“桌面 app / PATH 全局 npm CLI / PATH Node 版本均可能不同步”的环境陷阱。
-- 本机桌面 profile 的重装与实机验证为合并后的后续步骤：当前桌面仍锁在 `ff587b8` 的 `dsh-ocsr@0.2.1`，被 0.3.0-rc.2 版本门拒绝；重装结果见后续同日期条目。
+- 本机桌面 profile 的重装与实机验证为合并后的后续步骤：合并前桌面仍锁在 `ff587b8` 的 `dsh-ocsr@0.2.1`，被 0.3.0-rc.2 版本门拒绝；重装结果见后续同日期条目。
 
 #### 迁移影响
 - 升级 DSH 到 0.3.0-rc.2 后 OCSR 会因版本门被跳过，需更新到本版本（`dsh-ocsr@0.3.0`）；由 git 源安装的 profile 不会自动跟随新提交，需 `remove` 后重新 `add`（desktop profile 只能在桌面应用插件管理里操作）。
 - 0.2.2 线（`0.2.2-rc.1` 至 `0.2.x` 最新）继续受支持，适配层行为与退出码契约不变；无需 `allow-version` 豁免。
 - 工具仍只支持 `backend=opencode`；非默认后端/参数继续 fail-closed 返回 `code 4`。在远端执行主机上发起的 `ocsr_dispatch` 调用由宿主以 `HOST_UNSUPPORTED` 拒绝（`ToolDefinition.host` 省略=仅本地），属预期边界。
+
+### 桌面 profile 更新与 0.3.0-rc.2 实机验证
+
+#### 变更内容
+- PR #44 合并为 `6cd23ba` 后，通过桌面应用插件管理器 `remove_bundle(dsh-ocsr)` + `install_bundle(github:cenglin123/ocsr)`：安装 `dsh-ocsr@0.3.0`，pnpm-lock 固定在 `6cd23ba3a7f175f5a396a456fdc0f396967dc3ca`（当次 main HEAD）。
+- 安装副本与仓库 SHA-256 一致：`package.json`、`cordis.patch.yml`、`lib/index.js`、`lib/model-gate.js`、`lib/tool-ocsr.js`、`SKILL.md`、`refs/dsh-integration.md`。
+- `plugin_manager list_bundles`：`dsh-ocsr` `version=0.3.0`、`enabled=true`、`installed=true`、source=`github:cenglin123/ocsr`、rows=`ocsr-skill`/`ocsr-tools`、无 error；`list_plugins`：`include:ocsr-skill`、`include:ocsr-tools` 均 `enabled=true`、`fiberPhase=active`。
+- 运行会话实时刷新：技能目录新增 `ocsr`，模型工具表出现 `ocsr_dispatch`（含 `backend`/`sandbox`/`reasoning_effort`/`artifact_mode` 新形参）。
+- 实机 smoke：`ocsr_dispatch(worker="p.md|vendor/model|L", output_dir=<临时目录>, backend="codex")` 返回 stderr `dsh ocsr-tools currently supports only backend=opencode (got backend=codex)`、`[ok: false] [exit code: 4]`，输出目录未创建（未派发）。
+- 本记录为仅文档提交；桌面 profile 仍锁定在代码提交 `6cd23ba`，与随后 main HEAD 的差异仅为文档。
+
+#### 迁移影响
+- 0.3.0-rc.2 下 OCSR 已在桌面 profile 恢复可用；其他以 git 源安装 OCSR 的 profile 仍需各自 `remove` + `add`（desktop 只能在桌面应用插件管理器操作）以越过版本门并重新解析到新提交。
 
 ## 2026-11-27
 
