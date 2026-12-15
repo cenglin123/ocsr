@@ -1,8 +1,8 @@
 /**
  * Regression tests for the OCSR ↔ dsh adapter layer.
  *
- * These run the repository's own ES modules against a *real* local dsh >= 0.2
- * runtime (see host.mjs). They exist because the adapter is pure host-contract
+ * These run the repository's own ES modules against a *real* local dsh runtime
+ * (see host.mjs). They exist because the adapter is pure host-contract
  * glue: the interesting failures are host API drift (removed service methods,
  * renamed fields, changed producer contracts), which no Python test can see and
  * which a hand-written fake would not catch.
@@ -15,10 +15,10 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { REPO_ROOT, makeSandbox } from "./host.mjs";
+import { REPO_ROOT, loadSemver, makeSandbox } from "./host.mjs";
 
 const python = process.env.OCSR_TEST_PYTHON || process.env.OCSR_PYTHON || "python";
 const pythonProbe = spawnSync(python, ["--version"], { encoding: "utf8" });
@@ -42,7 +42,18 @@ if (skipReason !== null) {
     assert.fail(skipReason);
   });
 } else {
-  after(() => sandbox.cleanup());
+  after(() => {
+    sandbox.cleanup();
+    // Regression for the Windows junction cleanup: on the desktop's bundled
+    // Node 24 a recursive rm over junctions follows them and empties the host
+    // runtime. Cleanup must unlink the links first, leaving the runtime intact.
+    for (const probe of ["semver/package.json", "yaml/package.json", "@deepseek-ai/dsh-skill/package.json"]) {
+      assert.ok(
+        existsSync(join(sandbox.host.packagesRoot, ...probe.split("/"))),
+        `sandbox cleanup removed host runtime file ${probe}`,
+      );
+    }
+  });
 
   const importHost = (relative) =>
     import(pathToFileURL(join(sandbox.host.packagesRoot, ...relative.split("/"))).href);
@@ -130,9 +141,87 @@ if (skipReason !== null) {
     // adapter fix moot, so pin it against the host's own evaluator.
     const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     assert.equal(appBoot.evaluatePluginCompatibility(manifest, {}), undefined);
+    // The declared range covers both supported host lines: the 0.2.2 line
+    // (rc.1 through the last 0.2.x release) and the 0.3.0-rc.2+ line.
+    // DSH evaluates engines.dsh with { includePrerelease: true }, so the caret
+    // lines also admit intermediate prereleases (e.g. 0.2.3-alpha.1,
+    // 0.3.1-alpha.1); those are declared by the range but not individually
+    // runtime-tested. Only 0.3.0-rc.2 and 0.2.2-rc.5 are verified here.
+    for (const runtime of [
+      "0.2.2-rc.1",
+      "0.2.2-rc.5",
+      "0.2.2",
+      "0.2.9",
+      "0.2.3-alpha.1",
+      "0.3.0-rc.2",
+      "0.3.0",
+      "0.3.4",
+      "0.3.1-alpha.1",
+    ]) {
+      assert.equal(
+        appBoot.evaluatePluginCompatibility(manifest, {}, runtime),
+        undefined,
+        `dsh-ocsr must accept runtime ${runtime}`,
+      );
+    }
+    // Gaps the declaration must NOT silently admit: older 0.2 releases,
+    // prereleases before the verified 0.3.0-rc.2 floor, and the next minor.
+    for (const runtime of ["0.2.1", "0.2.2-rc.0", "0.3.0-rc.1", "0.4.0", "0.4.0-alpha.1"]) {
+      assert.notEqual(
+        appBoot.evaluatePluginCompatibility(manifest, {}, runtime),
+        undefined,
+        `dsh-ocsr must reject runtime ${runtime}`,
+      );
+    }
     const stale = { ...manifest, engines: { dsh: "^0.1.1-rc.2" } };
     assert.ok(appBoot.evaluatePluginCompatibility(stale, {}) !== undefined);
   });
+
+  // The native root registry (`setRoot`) and its package arrive with
+  // 0.2.3-alpha.2; the 0.2.2 line has no `dsh-tool-registry-native` to mount.
+  const hostSemver = loadSemver(sandbox.host.packagesRoot);
+  const needsToolRegistryRoots =
+    hostSemver !== null && hostSemver.gte(sandbox.host.version, "0.2.3-alpha.2");
+  test(
+    "ocsr_dispatch registers with the real host ToolsService registry",
+    {
+      // From 0.2.3-alpha.2 on, the native root is the real contract and must
+      // be present: a missing package then fails the import instead of
+      // silently skipping the check.
+      skip: needsToolRegistryRoots
+        ? false
+        : "dsh 0.2.2 line has no tool-registry-native root (introduced in 0.2.3-alpha.2)",
+    },
+    async () => {
+      // Unlike `registerTool` (a stub hosting the definition), this mounts the
+      // adapter on the host's real `ctx.tools` service and a native root, the
+      // 0.3 tool-registry-root contract the model-facing tool actually rides on.
+      const { ToolsService } = await importHost("@deepseek-ai/dsh-tools/lib/index.js");
+      const nativeRoot = await importHost("@deepseek-ai/dsh-tool-registry-native/lib/index.js");
+      const ctx = new Context();
+      ctx.provide("systemPrompt", {
+        tools: () => () => {},
+        section: () => () => {},
+        getSectionOrder: () => 0,
+      });
+      await ctx.plugin(ToolsService);
+      await ctx.plugin(nativeRoot);
+      await ctx.plugin(toolMod);
+
+      const listed = ctx.tools.getAll().filter((definition) => definition.name === "ocsr_dispatch");
+      assert.equal(listed.length, 1, "ocsr_dispatch must be listed by the real tool registry");
+      const schema = tools.projectToolSchema(listed[0], true);
+      assert.deepEqual(schema.parameters.required, ["worker", "output_dir"]);
+      assert.equal(typeof listed[0].execute, "function");
+
+      const result = await listed[0].execute(
+        { worker: "no-separators", output_dir: OUT_DIR },
+        execFor(),
+      );
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 4);
+    },
+  );
 
   test("skill provider registers with the real host skills registry", async () => {
     const { SkillRegistry } = await importHost("@deepseek-ai/dsh-skill/lib/index.js");
@@ -165,6 +254,53 @@ if (skipReason !== null) {
       assert.ok(target, `patch entry ${entry.name} must map to an export`);
       assert.ok(existsSync(join(REPO_ROOT, target)), `export target ${target} must exist`);
     }
+  });
+
+  test("bundle patch entries load through the host's real profile loader", (t) => {
+    const needed = ["loadProfileDirectory", "composeEntries", "resolvePluginResource"];
+    if (!needed.every((key) => typeof appBoot[key] === "function")) {
+      t.skip("host app-boot does not expose the profile loader this check drives");
+      return;
+    }
+
+    // Install a real copy of the package into a throwaway profile and let the
+    // host resolve the bundle and its inserted rows the way it does at startup
+    // (0.3 bundle-row-package-selection: a bundle's rows load the bundle's own
+    // package copy). This exercises the actual patch dialect, not a hand parse.
+    const profileDir = join(sandbox.dir, "profile");
+    const installed = join(profileDir, "node_modules", "dsh-ocsr");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(
+      join(profileDir, "package.json"),
+      JSON.stringify({
+        name: "ocsr-adapter-profile",
+        private: true,
+        dsh: { profile: { bundles: ["dsh-ocsr"] } },
+      }),
+    );
+    for (const name of ["package.json", "cordis.patch.yml"]) {
+      cpSync(join(REPO_ROOT, name), join(installed, name));
+    }
+    cpSync(join(REPO_ROOT, "lib"), join(installed, "lib"), { recursive: true });
+
+    const installAnchor = join(sandbox.host.packagesRoot, "@deepseek-ai", "dsh", "package.json");
+    const profile = appBoot.loadProfileDirectory("dsh", profileDir, installAnchor, { userLayer: false });
+    assert.deepEqual(profile.skippedBundles, []);
+    assert.deepEqual(profile.layers.map((layer) => layer.packageName), ["dsh-ocsr"]);
+    const entries = appBoot.composeEntries(profile.layers.map((layer) => layer.patches));
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    assert.equal(byId.get("ocsr-skill")?.name, "dsh-ocsr");
+    assert.equal(byId.get("ocsr-tools")?.name, "dsh-ocsr/tool");
+
+    const parentURL = pathToFileURL(join(profileDir, "package.json")).href;
+    assert.equal(
+      realpathSync(appBoot.resolvePluginResource("dsh-ocsr", parentURL)),
+      realpathSync(join(installed, "lib", "index.js")),
+    );
+    assert.equal(
+      realpathSync(appBoot.resolvePluginResource("dsh-ocsr/tool", parentURL)),
+      realpathSync(join(installed, "lib", "tool-ocsr.js")),
+    );
   });
 
   test("ocsr_dispatch compiles with the host schema DSL", () => {

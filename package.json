@@ -1,6 +1,6 @@
 {
   "name": "dsh-ocsr",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "An ocsr skill and an ocsr_dispatch tool that run headless opencode run as fresh-context, cross-vendor worker backends.",
   "keywords": [
     "dsh",
@@ -46,12 +46,12 @@
     "test:adapter": "node --test tests/adapter/*.test.mjs"
   },
   "engines": {
-    "dsh": "^0.2.2-rc.1"
+    "dsh": "^0.2.2-rc.1 || ^0.3.0-rc.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-skill": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1",
+    "@deepseek-ai/dsh-skill": "^0.2.2-rc.1 || ^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1 || ^0.3.0-rc.2",
     "@deepseek-ai/schemastery": "^3.19.0"
   },
   "dependencies": {
