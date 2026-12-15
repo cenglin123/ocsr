@@ -2,13 +2,24 @@
 
 ## 2026-12-15
 
+### 独立审计后修正（native root 引入版本边界与严格模式说明）
+
+#### 变更内容
+- 独立审计发现：`@deepseek-ai/dsh-tool-registry-native` 实际自 **`0.2.3-alpha.3`** 引入（`v0.2.3-alpha.2/tool-registry-roots` 指南描述的是 alpha.2→alpha.3 的变更；`dsh-base@0.2.3-alpha.2` 仍依赖旧的 `dsh-tool-executor-native`）。此前测试以 `0.2.3-alpha.2` 为 skip 分界，会让版本范围接受的 `0.2.3-alpha.2` 宿主上 native-root 测试假失败，文档“0.2.x 无该包”也不准确。已将测试阈值改为 `0.2.3-alpha.3`，并把文档改为“0.2.2 线无该包（自 0.2.3-alpha.3 引入）”。
+- 文档明确 `OCSR_REQUIRE_ADAPTER_TESTS=1` 只把整组 skip（无支持线运行时/无 Python）变成失败；按运行时能力跳过的单项（0.2.2 线的 native-root 项）仍计 skip（rc.5 上实测 `12 passed + 1 skipped`、exit 0）。
+- 桌面内置 Node 复核命令补齐 `DSH_RUNTIME_ROOT`（否则自动探测会命中 PATH 全局 npm 的 0.2.2-rc.5，只得到 12+1 而非 rc.2 的 13/13）；整组 skip 文案改为“受支持线（0.2.2-rc.1+ / 0.3.0-rc.2+）”。
+- 独立审计（fresh-context subagent）结论 **ACCEPT**，无 P0/P1；以上为其 P2/P3 发现的修正。本次仅改测试与文档，`lib/*.js`、`package.json`、`cordis.patch.yml` 未变；桌面 profile 仍锁定 `79cac8f`（安装内容与运行行为不受影响）。
+
+#### 迁移影响
+- 仅影响被范围接受但未逐一实测的中间预发布 `0.2.3-alpha.2` 的测试判定与文档准确性；0.2.2-rc.5 与 0.3.0-rc.2 的实测结论不变。
+
 ### dsh 0.3.0-rc.2 适配（双线兼容，适配层代码零改动）
 
 #### 变更内容
 - 运行中的 DeepSeek Harness 桌面应用已升级到 `0.3.0-rc.2`（`cordis` 4.2.0、`schemastery` 3.20.0）；旧声明 `engines.dsh ^0.2.2-rc.1` 被 0.3 版本门拒绝（bundle 被 skip，技能与工具均不可见）。
 - 按安装内 `docs/upgrade-guide/README.md` 从 `v0.2.2-rc.5` 逐节读到 `v0.3.0-rc.2`，并对照 rc.2 宿主包源码与真实运行时的相交条目：`v0.2.3-alpha.2/tool-registry-roots`（工具执行器改为根注册表 `ctx.tools.setRoot(root)`）、`v0.2.3-alpha.3/tool-call-parent`（`exec.parent` 改为 `{ token, host }`，适配层未使用）、`v0.2.3-alpha.4/exec-host-rename`（`environment` 改名 `host`；适配层未设置旧字段，`ToolDefinition.host` 省略=仅本地）、`v0.2.3-alpha.2/bundle-row-package-selection`（bundle 插入行加载其自身包，已用 rc.2 真实 profile loader 验证）、`v0.2.3-alpha.1/node-24-22-3`（rc.2 `engines.node ^24.22.3 || >=26.13.1`，已用桌面内置 Node v24.22.3 复跑通过）。`ctx.tools.register(tool)` 仍是 `ToolRegistry` 接口；`defineTool`/输出 schema/`exec.agent?.id`/`skills.registerProvider`/`JobSpec`/`JobHandle.append`/`JobHooks`/`Config`/`dsh.bundle.patch` 契约均未变；**`lib/*.js` 零改动**。
 - `package.json`：包版本 `0.2.1 → 0.3.0`；`engines.dsh ^0.2.2-rc.1 || ^0.3.0-rc.2`。host evaluator 使用 `semver.satisfies(..., { includePrerelease: true })`：接受 0.2.2-rc.1 起的 0.2.x 线与 0.3.0-rc.2 起的 0.3.x 线（含 `0.2.3-alpha.*`、`0.3.1-alpha.1` 这类中间预发布）；拒绝 0.2.1 及更早、0.2.2-rc.0、0.3.0-rc.1、0.4.0（含 `0.4.0-alpha.1`）。逐项实测的宿主为 `0.2.2-rc.5` 与 `0.3.0-rc.2`。`@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-tools` peer 同步为双线范围（`cordis ^4.1.0` 已含 4.2.0、`schemastery ^3.19.0` 已含 3.20.0）。
-- `tests/adapter`：版本门测试改为对两条支持线的接受/拒绝边界（含 includePrerelease 语义）逐一断言；新增“真实 `ToolsService` + `@deepseek-ai/dsh-tool-registry-native` 下 `ocsr_dispatch` 可被 `ctx.tools.getAll()` 列出并执行拒绝路径”的注册回归（0.3 根注册表契约；仅 0.2.x 按能力 skip，0.3 线缺包会失败）；新增“真实 profile loader（`loadProfileDirectory`/`composeEntries`/`resolvePluginResource`）加载 bundle 并解析两个 entry”的回归；`host.mjs` 的自动探测改用包自身 `engines.dsh` + 宿主 `semver`（`includePrerelease: true`）过滤候选。rc.2 宿主包下 **13/13 通过**（PATH Node v25.2.0 与桌面内置 Node v24.22.3 各一次）；0.2.2-rc.5 宿主包下 **12 passed + 1 skipped**（原 11 项继续全过，bundle loader 项在 rc.5 也通过）。
+- `tests/adapter`：版本门测试改为对两条支持线的接受/拒绝边界（含 includePrerelease 语义）逐一断言；新增“真实 `ToolsService` + `@deepseek-ai/dsh-tool-registry-native` 下 `ocsr_dispatch` 可被 `ctx.tools.getAll()` 列出并执行拒绝路径”的注册回归（0.3 根注册表契约；仅 0.2.2 线按能力 skip，0.2.3-alpha.3+ 线缺包会失败）；新增“真实 profile loader（`loadProfileDirectory`/`composeEntries`/`resolvePluginResource`）加载 bundle 并解析两个 entry”的回归；`host.mjs` 的自动探测改用包自身 `engines.dsh` + 宿主 `semver`（`includePrerelease: true`）过滤候选。rc.2 宿主包下 **13/13 通过**（PATH Node v25.2.0 与桌面内置 Node v24.22.3 各一次）；0.2.2-rc.5 宿主包下 **12 passed + 1 skipped**（原 11 项继续全过，bundle loader 项在 rc.5 也通过；0.2.2 线无 `dsh-tool-registry-native`，该包自 0.2.3-alpha.3 引入）。
 - `README.md`、`refs/dsh-integration.md`、`docs/deployment.md`、`docs/audit-checklist.md`、`docs/CURRENT.md` 同步双线支持范围、升级指南核对结论、rc.2 实测证据、rc.2 preset 名单（`chat`/`cordis`/`minimal`/`ptc`/`standard`，其中 `minimal` 与 `chat` 不挂载 `tool-skill`）以及“桌面 app / PATH 全局 npm CLI / PATH Node 版本均可能不同步”的环境陷阱。
 - 本机桌面 profile 的重装与实机验证为合并后的后续步骤：合并前桌面仍锁在 `ff587b8` 的 `dsh-ocsr@0.2.1`，被 0.3.0-rc.2 版本门拒绝；重装结果见后续同日期条目。
 
