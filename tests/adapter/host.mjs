@@ -1,6 +1,6 @@
 /**
- * Test support: locate a local DeepSeek Harness (dsh) >= 0.2 runtime and build
- * a throwaway sandbox in which the adapter's own ES modules resolve host
+ * Test support: locate a local DeepSeek Harness (dsh) runtime and build a
+ * throwaway sandbox in which the adapter's own ES modules resolve host
  * packages exactly like an installed profile would.
  *
  * The adapter imports `@deepseek-ai/dsh-skill`, `@deepseek-ai/dsh-tools`, and
@@ -12,20 +12,24 @@
  *   1. `DSH_RUNTIME_ROOT` (a dsh package dir, or a `node_modules` dir)
  *   2. the npm global `@deepseek-ai/dsh/node_modules` (where the CLI lives)
  *   3. `~/.dsh/profiles/node_modules` (the desktop-app profile resolver)
- * A candidate only counts when it holds `@deepseek-ai/dsh-skill` >= 0.2.
+ * A candidate only counts when it holds `@deepseek-ai/dsh-skill` on one of the
+ * host lines the package declares (`engines.dsh`: 0.2.2-rc.1+ or 0.3.0-rc.2+).
  */
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,19 +50,52 @@ function readVersion(packageDir) {
 }
 
 /**
- * Compare against the adapter's declared floor (`^0.2.2-rc.1`): 0.2.0/0.2.1 are
- * rejected by the host's own compatibility gate, so accepting them here would
- * let the suite pass against a runtime the package cannot actually load on.
+ * Decide whether a candidate runtime is one the package declares support for.
+ *
+ * Uses the package's own `engines.dsh` with the host's `semver` and the same
+ * `{ includePrerelease: true }` option as DSH's `evaluatePluginCompatibility`,
+ * so auto-detection cannot select a runtime the manifest gate would reject
+ * (e.g. 0.3.0-rc.1 or 0.4.0). The manifest gate test pins the exact boundaries
+ * against the host's evaluator.
  */
-function satisfiesHostLine(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
-  if (match === null) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (major > 0) return true;
-  if (major !== 0) return false;
-  return minor > 2 || (minor === 2 && patch >= 2);
+function satisfiesHostLine(version, packagesRoot) {
+  let range;
+  try {
+    range = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).engines?.dsh;
+  } catch {
+    return false;
+  }
+  if (typeof range !== "string" || range.length === 0) return false;
+  const semver = loadSemver(packagesRoot);
+  if (semver === null) return false;
+  try {
+    return semver.satisfies(version, range, { includePrerelease: true }) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Load the host's `semver`. It normally sits at the top of the packages root;
+ * fall back to resolving from `dsh-app-boot` (which depends on it) for layouts
+ * that do not hoist it.
+ */
+export function loadSemver(packagesRoot) {
+  const require = createRequire(import.meta.url);
+  try {
+    const semver = require(join(packagesRoot, "semver"));
+    if (semver !== null && typeof semver.satisfies === "function") return semver;
+  } catch {
+    /* not hoisted at the top; resolve from a package that depends on it */
+  }
+  try {
+    const fromBoot = createRequire(join(packagesRoot, "@deepseek-ai", "dsh-app-boot", "package.json"));
+    const semver = fromBoot("semver");
+    if (semver !== null && typeof semver.satisfies === "function") return semver;
+  } catch {
+    /* semver unavailable */
+  }
+  return null;
 }
 
 /** Normalize a candidate into the directory that owns `@deepseek-ai/*`. */
@@ -95,7 +132,7 @@ export function resolveHost() {
     const packagesRoot = packagesRootOf(explicit);
     if (packagesRoot === null) return null;
     const version = readVersion(join(packagesRoot, "@deepseek-ai", "dsh-skill"));
-    if (!satisfiesHostLine(version)) return null;
+    if (!satisfiesHostLine(version, packagesRoot)) return null;
     if (!existsSync(join(packagesRoot, "yaml", "package.json"))) return null;
     return { packagesRoot, version };
   }
@@ -103,24 +140,30 @@ export function resolveHost() {
     const packagesRoot = packagesRootOf(candidate);
     if (packagesRoot === null) continue;
     const version = readVersion(join(packagesRoot, "@deepseek-ai", "dsh-skill"));
-    if (!satisfiesHostLine(version)) continue;
+    if (!satisfiesHostLine(version, packagesRoot)) continue;
     if (!existsSync(join(packagesRoot, "yaml", "package.json"))) continue;
     return { packagesRoot, version };
   }
   return null;
 }
 
-/** Link one package directory; junction on Windows, symlink elsewhere. */
-function linkPackage(source, target) {
+/**
+ * Link one package directory; junction on Windows, symlink elsewhere. Every
+ * created link is recorded so cleanup can unlink it before removing the
+ * sandbox: on Node 24 a recursive `rmSync` over a Windows junction follows it
+ * and empties the host package it points at.
+ */
+function linkPackage(source, target, links) {
   try {
     symlinkSync(source, target, "junction");
+    links.push(target);
   } catch {
     cpSync(source, target, { recursive: true });
   }
 }
 
 /** Mirror a flat dependency root into `target`, preserving `@scope` grouping. */
-function mirrorPackages(hostRoot, target) {
+function mirrorPackages(hostRoot, target, links) {
   mkdirSync(target, { recursive: true });
   for (const entry of readdirSync(hostRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -130,10 +173,10 @@ function mirrorPackages(hostRoot, target) {
       mkdirSync(scopeTarget, { recursive: true });
       for (const child of readdirSync(source, { withFileTypes: true })) {
         if (!child.isDirectory()) continue;
-        linkPackage(join(source, child.name), join(scopeTarget, child.name));
+        linkPackage(join(source, child.name), join(scopeTarget, child.name), links);
       }
     } else {
-      linkPackage(source, join(target, entry.name));
+      linkPackage(source, join(target, entry.name), links);
     }
   }
 }
@@ -152,11 +195,39 @@ export function makeSandbox() {
   mkdirSync(join(dir, "scripts"), { recursive: true });
   cpSync(FAKE_DRIVER, join(dir, "scripts", "ocsr_dispatch.py"));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}\n');
-  mirrorPackages(host.packagesRoot, join(dir, "node_modules"));
+  /** @type {string[]} */
+  const links = [];
+  mirrorPackages(host.packagesRoot, join(dir, "node_modules"), links);
+  let cleaned = false;
   return {
     dir,
     host,
     cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      // Unlink the junctions first (Node 24's recursive rm would otherwise
+      // follow them into the host runtime and delete its files), then remove
+      // the sandbox's own copied files.
+      let unlinkFailed = false;
+      for (const link of links.toReversed()) {
+        try {
+          unlinkSync(link);
+        } catch {
+          // Only tolerate a link that is already gone; a link that is still
+          // present must not be left for the recursive removal below.
+          try {
+            lstatSync(link);
+            unlinkFailed = true;
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+      if (unlinkFailed) {
+        throw new Error(
+          `sandbox cleanup could not unlink every host junction; refusing recursive removal of ${dir}`,
+        );
+      }
       rmSync(dir, { recursive: true, force: true });
     },
   };

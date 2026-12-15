@@ -1,10 +1,11 @@
 """Adapter-layer contract regression, bridged into the pytest suite.
 
 `tests/adapter/` holds Node's built-in test runner suite. It exercises the real
-`lib/*.js` modules against a locally installed DeepSeek Harness >= 0.2 runtime,
-because the adapter's failure modes are host API drift that no Python test can
-observe. The Node suite skips (and this bridge then skips too) when no runtime
-or no Node executable is available; set ``DSH_RUNTIME_ROOT`` to point at one.
+`lib/*.js` modules against a locally installed DeepSeek Harness runtime on a
+supported line (0.2.2-rc.1+ or 0.3.0-rc.2+), because the adapter's failure modes
+are host API drift that no Python test can observe. The Node suite skips (and
+this bridge then skips too) when no runtime or no Node executable is available;
+set ``DSH_RUNTIME_ROOT`` to point at one.
 """
 
 from __future__ import annotations

@@ -17,13 +17,13 @@ python scripts/verify_ocsr_skill.py
 
 ## 升级自旧包（`@ocsr/dsh-ocsr` 0.1.x）
 
-0.2.0 之前的包 `@ocsr/dsh-ocsr@0.1.x` 与 dsh 0.2.x 不兼容，宿主启动时会被跳过：
+0.2.0 之前的包 `@ocsr/dsh-ocsr@0.1.x` 与 dsh 0.2.2+ 及 0.3.x 不兼容，宿主启动时会被跳过：
 
 ```text
 skipping profile bundle "@ocsr/dsh-ocsr": Plugin @ocsr/dsh-ocsr@0.1.0 is incompatible with dsh 0.2.2-rc.3 ...
 ```
 
-0.2.0 起包名改为 `dsh-ocsr` 并适配 dsh 0.2.x。两个名字不同，**直接安装不会替换旧条目**，必须先移除旧包：
+0.2.0 起包名改为 `dsh-ocsr`；当前 `dsh-ocsr@0.3.0` 适配 dsh 0.2.2-rc.1+（0.2.2 线）与 dsh 0.3.0-rc.2+（0.3 线）。两个名字不同，**直接安装不会替换旧条目**，必须先移除旧包：
 
 ```powershell
 # 普通 profile（web / headless / 自建 profile）
@@ -58,7 +58,7 @@ python scripts/ocsr_board.py   # 127.0.0.1:8787，自动开浏览器
 ```powershell
 python scripts/verify_ocsr_skill.py
 python scripts/audit.py check
-node --test tests/adapter/*.test.mjs   # dsh 适配层契约回归（需本机 dsh >= 0.2 运行时）
+node --test tests/adapter/*.test.mjs   # dsh 适配层契约回归（需本机 dsh 0.2.2-rc.1+ 或 0.3.0-rc.2+ 运行时）
 ```
 
 本仓库的核心产物是 skill 文档和机械验证脚本，不提供安全沙箱、常驻服务或通用运行时 wrapper。

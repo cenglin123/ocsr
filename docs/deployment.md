@@ -6,7 +6,7 @@ OCSR 没有服务部署。这里的“运行”指在本机调用 OpenCode CLI�
 
 - Windows PowerShell；命令需兼容 Windows PowerShell 5.1。
 - Python 3；现有验证脚本仅使用标准库。
-- Node.js 24.9+（仅 dsh 适配层回归需要，随 dsh 0.2.2-rc.1 提供；`engines.node` 要求来自 dsh 包）。
+- Node.js（仅 dsh 适配层回归需要；版本按所用 dsh 线选择，`engines.node` 要求来自 dsh 包：0.2.2 线为 `>=24.9.0`，0.3.0-rc.2 为 `^24.22.3 || >=26.13.1`；PATH 上的 node 可能是 v25.2.0 这类不满足 rc.2 声明的版本，此时用桌面内置 Node 24.22.3 复核，见下）。
 - OpenCode CLI 及至少一个已配置、可用的模型 provider。
 
 Windows launcher 通过 PowerShell `Add-Type` 加载内嵌的 Win32 Job helper，运行账号必须允许该操作与 Job 绑定；受限宿主或不兼容的外层 Job 导致失败时会在调用 OpenCode 前退出。Job 属于 launcher，不属于 dispatcher；不新增常驻服务或安装任务。实现见 `scripts/ocsr_launcher_job.cs`，生命周期边界见 [pitfalls.md](pitfalls.md)「opencode 常驻后台服务」。
@@ -53,9 +53,9 @@ node --test tests/adapter/*.test.mjs
 python -m pytest tests/test_dsh_adapter.py -q
 ```
 
-`tests/adapter/*.test.mjs` 用 Node 内置 `node:test`，针对本机真实的 dsh 0.2.2-rc.1 运行时做 11 项契约回归（安装版本门、真实 SkillRegistry 的 skill provider、bundle patch entry 与 package exports 对齐、tool 定义与输出 schema、Config 只收窄语义、后台 job 输出环与状态映射、`job_kill` 的 killed 映射、jobs 缺失时的 code 5）。它需要本机存在 0.2.2-rc.1 的 dsh 运行时，默认自动探测（npm 全局 `@deepseek-ai/dsh/node_modules` > `~/.dsh/profiles/node_modules` > 常见全局路径）；设置 `DSH_RUNTIME_ROOT` 会固定运行时并关闭自动探测（值不可用即整组 skip）。需要把 skip 变成失败（CI）时设 `OCSR_REQUIRE_ADAPTER_TESTS=1`。Node 25 不接受目录参数，须传文件或 glob（等价 `npm run test:adapter`）。
+`tests/adapter/*.test.mjs` 用 Node 内置 `node:test`，针对本机真实的 dsh 运行时做 13 项契约回归（安装版本门对 0.2.2/0.3 两条支持线的接受与拒绝边界含 includePrerelease 语义、真实 SkillRegistry 的 skill provider、真实 `ToolsService` + native root 下 `ocsr_dispatch` 注册（0.2.x 无 `dsh-tool-registry-native` 时该项按能力 skip，0.3 线缺包会失败）、真实 profile loader（`loadProfileDirectory`/`composeEntries`/`resolvePluginResource`）加载 bundle 并解析两个 entry、bundle patch entry 与 package exports 对齐、tool 定义与输出 schema、Config 只收窄语义、后台 job 输出环与状态映射、`job_kill` 的 killed 映射、jobs 缺失时的 code 5）。支持 0.2.2 线（0.2.2-rc.1+）与 0.3 线（0.3.0-rc.2+）：2026-12-15 实测 0.3.0-rc.2 宿主包 13 项全过（PATH Node v25.2.0 与桌面内置 Node v24.22.3 各一次）、0.2.2-rc.5 宿主包 12 passed + 1 skipped。默认自动探测（npm 全局 `@deepseek-ai/dsh/node_modules` > `~/.dsh/profiles/node_modules` > 常见全局路径），并用包自身 `engines.dsh` + 宿主 `semver`（`includePrerelease: true`）过滤候选；注意桌面 app 与全局 npm CLI 的版本可能不同步，复核桌面版时以运行中 Runtime 的 `getVersion` 为准，并用 `DSH_RUNTIME_ROOT` 指向从 `app.asar` 提取的宿主包临时副本。设置 `DSH_RUNTIME_ROOT` 会固定运行时并关闭自动探测（值不可用即整组 skip）。用桌面内置 Node 24.22.3 复核 rc.2：`$env:ELECTRON_RUN_AS_NODE='1'; & $env:DSH_NODE_EXECUTABLE --test tests/adapter/adapter.test.mjs`（`DSH_NODE_EXECUTABLE` 为运行中的桌面可执行文件；本机 PATH Node v25.2.0 不在 rc.2 `engines.node` 内）。需要把 skip 变成失败（CI）时设 `OCSR_REQUIRE_ADAPTER_TESTS=1`。Node 25 不接受目录参数，须传文件或 glob（等价 `npm run test:adapter`）。
 
-`python -m pytest tests/ -q` 已包含 pytest 桥 `tests/test_dsh_adapter.py`：它枚举 `tests/adapter/*.test.mjs` 并逐个传给 node；本机找不到 0.2.2 运行时或 Node 时整组 skip，不视为失败（设 `OCSR_REQUIRE_ADAPTER_TESTS=1` 则改为失败）。适配契约见 [../refs/dsh-integration.md](../refs/dsh-integration.md)。
+`python -m pytest tests/ -q` 已包含 pytest 桥 `tests/test_dsh_adapter.py`：它枚举 `tests/adapter/*.test.mjs` 并逐个传给 node；本机找不到支持线运行时或 Node 时整组 skip，不视为失败（设 `OCSR_REQUIRE_ADAPTER_TESTS=1` 则改为失败）。适配契约见 [../refs/dsh-integration.md](../refs/dsh-integration.md)。
 
 ## 只读面板
 

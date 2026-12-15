@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 2026-12-15
+
+### dsh 0.3.0-rc.2 适配（双线兼容，适配层代码零改动）
+
+#### 变更内容
+- 运行中的 DeepSeek Harness 桌面应用已升级到 `0.3.0-rc.2`（`cordis` 4.2.0、`schemastery` 3.20.0）；旧声明 `engines.dsh ^0.2.2-rc.1` 被 0.3 版本门拒绝（bundle 被 skip，技能与工具均不可见）。
+- 按安装内 `docs/upgrade-guide/README.md` 从 `v0.2.2-rc.5` 逐节读到 `v0.3.0-rc.2`，并对照 rc.2 宿主包源码与真实运行时的相交条目：`v0.2.3-alpha.2/tool-registry-roots`（工具执行器改为根注册表 `ctx.tools.setRoot(root)`）、`v0.2.3-alpha.3/tool-call-parent`（`exec.parent` 改为 `{ token, host }`，适配层未使用）、`v0.2.3-alpha.4/exec-host-rename`（`environment` 改名 `host`；适配层未设置旧字段，`ToolDefinition.host` 省略=仅本地）、`v0.2.3-alpha.2/bundle-row-package-selection`（bundle 插入行加载其自身包，已用 rc.2 真实 profile loader 验证）、`v0.2.3-alpha.1/node-24-22-3`（rc.2 `engines.node ^24.22.3 || >=26.13.1`，已用桌面内置 Node v24.22.3 复跑通过）。`ctx.tools.register(tool)` 仍是 `ToolRegistry` 接口；`defineTool`/输出 schema/`exec.agent?.id`/`skills.registerProvider`/`JobSpec`/`JobHandle.append`/`JobHooks`/`Config`/`dsh.bundle.patch` 契约均未变；**`lib/*.js` 零改动**。
+- `package.json`：包版本 `0.2.1 → 0.3.0`；`engines.dsh ^0.2.2-rc.1 || ^0.3.0-rc.2`。host evaluator 使用 `semver.satisfies(..., { includePrerelease: true })`：接受 0.2.2-rc.1 起的 0.2.x 线与 0.3.0-rc.2 起的 0.3.x 线（含 `0.2.3-alpha.*`、`0.3.1-alpha.1` 这类中间预发布）；拒绝 0.2.1 及更早、0.2.2-rc.0、0.3.0-rc.1、0.4.0（含 `0.4.0-alpha.1`）。逐项实测的宿主为 `0.2.2-rc.5` 与 `0.3.0-rc.2`。`@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-tools` peer 同步为双线范围（`cordis ^4.1.0` 已含 4.2.0、`schemastery ^3.19.0` 已含 3.20.0）。
+- `tests/adapter`：版本门测试改为对两条支持线的接受/拒绝边界（含 includePrerelease 语义）逐一断言；新增“真实 `ToolsService` + `@deepseek-ai/dsh-tool-registry-native` 下 `ocsr_dispatch` 可被 `ctx.tools.getAll()` 列出并执行拒绝路径”的注册回归（0.3 根注册表契约；仅 0.2.x 按能力 skip，0.3 线缺包会失败）；新增“真实 profile loader（`loadProfileDirectory`/`composeEntries`/`resolvePluginResource`）加载 bundle 并解析两个 entry”的回归；`host.mjs` 的自动探测改用包自身 `engines.dsh` + 宿主 `semver`（`includePrerelease: true`）过滤候选。rc.2 宿主包下 **13/13 通过**（PATH Node v25.2.0 与桌面内置 Node v24.22.3 各一次）；0.2.2-rc.5 宿主包下 **12 passed + 1 skipped**（原 11 项继续全过，bundle loader 项在 rc.5 也通过）。
+- `README.md`、`refs/dsh-integration.md`、`docs/deployment.md`、`docs/audit-checklist.md`、`docs/CURRENT.md` 同步双线支持范围、升级指南核对结论、rc.2 实测证据、rc.2 preset 名单（`chat`/`cordis`/`minimal`/`ptc`/`standard`，其中 `minimal` 与 `chat` 不挂载 `tool-skill`）以及“桌面 app / PATH 全局 npm CLI / PATH Node 版本均可能不同步”的环境陷阱。
+- 本机桌面 profile 的重装与实机验证为合并后的后续步骤：当前桌面仍锁在 `ff587b8` 的 `dsh-ocsr@0.2.1`，被 0.3.0-rc.2 版本门拒绝；重装结果见后续同日期条目。
+
+#### 迁移影响
+- 升级 DSH 到 0.3.0-rc.2 后 OCSR 会因版本门被跳过，需更新到本版本（`dsh-ocsr@0.3.0`）；由 git 源安装的 profile 不会自动跟随新提交，需 `remove` 后重新 `add`（desktop profile 只能在桌面应用插件管理里操作）。
+- 0.2.2 线（`0.2.2-rc.1` 至 `0.2.x` 最新）继续受支持，适配层行为与退出码契约不变；无需 `allow-version` 豁免。
+- 工具仍只支持 `backend=opencode`；非默认后端/参数继续 fail-closed 返回 `code 4`。在远端执行主机上发起的 `ocsr_dispatch` 调用由宿主以 `HOST_UNSUPPORTED` 拒绝（`ToolDefinition.host` 省略=仅本地），属预期边界。
+
 ## 2026-11-27
 
 ### dsh 0.2.2-rc.5 适配复核与桌面 profile 更新
