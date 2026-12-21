@@ -2551,8 +2551,8 @@ class TestResumeFrom:
         assert len(self.launched) == 1
         launcher = (self.launched[0] / "launcher.ps1").read_text(encoding="utf-8")
         assert "--standalone" in launcher
-        assert "--session ses_original" in launcher
-        assert "-m vendor/model-a" in launcher
+        assert "--session 'ses_original'" in launcher
+        assert "-m 'vendor/model-a'" in launcher
         # 同一任务的新一次尝试：原 attempt_index=1 → 2。
         ledger = tmp_path / "ledger" / mod.CONVERGE_LEDGER_NAME
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()
@@ -2959,7 +2959,7 @@ class TestNudgeMissingOutput:
         nudge_dir = wd / "nudge-1"
         assert launched == [nudge_dir]
         launcher = (nudge_dir / "launcher.ps1").read_text(encoding="utf-8")
-        assert "--session ses_1" in launcher
+        assert "--session 'ses_1'" in launcher
         prompt = (nudge_dir / "prompt.txt").read_text(encoding="utf-8")
         assert str(output) in prompt and "Write" in prompt
 

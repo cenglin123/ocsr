@@ -505,7 +505,8 @@ class TestWatchdogSessionRecovery:
 
     def test_launcher_uses_json_and_binds_only_unique_session(self):
         launcher = mod._pwsh_code("-m vendor/model --title worker")
-        assert "opencode run $prompt --format json" in launcher
+        assert "$prompt | & opencode run --format json --standalone" in launcher
+        assert "--auto" not in launcher
         # 私有服务器：不连常驻后台服务，MCP 子进程随 run 退出，worker 目录可删除
         assert "--standalone" in launcher
         assert "sessionID" in launcher

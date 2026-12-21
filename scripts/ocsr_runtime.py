@@ -440,7 +440,7 @@ def _pwsh_code(
     exec_line = (
         command_line
         if command_line is not None
-        else f"& opencode run $prompt --format json --standalone {text} '{cwd_literal}'"
+        else f"$prompt | & opencode run --format json --standalone {text}"
     )
     sid_field = adapter.session_id_field
     pre_capture_clean = ""

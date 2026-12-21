@@ -1503,12 +1503,16 @@ def _collision_report(
     expected: set[str],
     ledger: Path | None,
     allow_overwrite: frozenset[str] | set[str] = frozenset(),
+    *,
+    shared_workdir: bool = False,
 ) -> bool:
     """比对派发前后快照。返回 True 表示**既有文件被非预期覆盖**（真实损失）。
 
     `allow_overwrite`：调用方（如 converge adapter 的 --in-place-edit）声明允许原地
     改写的文件名集合。命中者记为 declared_overwrite：打印 WARN + 账本留痕，但不计入
-    返回值（不判批次失败）。未声明者照旧视为非预期覆盖。"""
+    返回值（不判批次失败）。未声明者照旧视为非预期覆盖。
+    `shared_workdir`：当 --output-dir 与某 worker 的工作目录重合（非收敛模式）时，
+    同目录下的代码/日志/构建产物变更属正常工作区副产物，仅记账本不判批次失败。"""
     after = _snapshot_dir(output_dir)
     ignore = expected | {CONVERGE_LEDGER_NAME}
     changed = sorted(
@@ -1518,6 +1522,18 @@ def _collision_report(
     declared = sorted(n for n in changed if n in allow_overwrite)
     overwritten = sorted(n for n in changed if n not in allow_overwrite)
     unexpected_new = sorted(n for n in after if n not in before and n not in ignore)
+
+    if shared_workdir:
+        if overwritten or unexpected_new or declared:
+            row = {
+                "event": "shared_workdir_changes",
+                "modified": overwritten,
+                "new": unexpected_new,
+            }
+            if declared:
+                row["declared_overwrite"] = declared
+            _append_dispatch_ledger(ledger, row)
+        return False
 
     if declared:
         print(f"[ocsr] ⚠️ {len(declared)} 个既有文件被声明式覆盖（--allow-overwrite，不计失败）：",
@@ -1543,10 +1559,6 @@ def _collision_report(
         if declared:
             row["declared_overwrite"] = declared
         _append_dispatch_ledger(ledger, row)
-        _append_telemetry("-", "ocsr-dispatch", "detached",
-                          "path_collision" if overwritten else "unexpected_write",
-                          0, 0, f"overwritten={overwritten} new={unexpected_new}",
-                          outcome_detail=f"{'overwritten' if overwritten else 'unexpected_write'}:path_anomaly")
     return bool(overwritten)
 
 
@@ -1820,6 +1832,9 @@ def _dispatch_batch(
 
         # 复制 prompt（注入输出路径占位符）
         prompt_content = Path(p["prompt_file"]).read_text(encoding="utf-8")
+        if not prompt_content.strip():
+            print(f"❌ {p['label']} prompt 文件为空或仅含空白，拒绝派发: {p['prompt_file']}", file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
         prompt_content = prompt_content.replace("{{OUTPUT_PATH}}", str(p["output"]))
         prompt_content = prompt_content.replace("{{OUTPUT_NAME}}", Path(p["output"]).name)
         prompt_content = prompt_content.replace("{{OUTPUT_DIR}}", str(output_dir))
@@ -1842,30 +1857,23 @@ def _dispatch_batch(
             else None
         )
         capture_tmp_expr = '"$PSScriptRoot/last-message.tmp"' if capture_output_path else ""
-        if cfg.backend == _backends.BACKEND_OPENCODE:
-            safe_label = re.sub(r'[^\w一-鿿-]', '_', str(p['label']))[:30]
-            session_arg = f"--session {p['resume_session']} " if p.get("resume_session") else ""
-            model_arg = f'{session_arg}-m {p["model"]} --title "ocsr-{safe_label}"'
-            _write_utf8(wd / "launcher.ps1",
-                        _pwsh_code(model_arg, cwd=exec_dir_str, backend=cfg.backend))
-        else:
-            cmd_fragment = adapter.build_command_fragment(
-                cfg,
-                label=str(p["label"]),
-                cwd_literal=cwd_literal,
-                resume_session=str(p.get("resume_session") or ""),
-                capture_tmp_expr=capture_tmp_expr,
-            )
-            _write_utf8(
-                wd / "launcher.ps1",
-                _pwsh_code(
-                    cmd_fragment,
-                    cwd=exec_dir_str,
-                    backend=cfg.backend,
-                    command_line=cmd_fragment,
-                    capture_output_path=capture_output_path,
-                ),
-            )
+        cmd_fragment = adapter.build_command_fragment(
+            cfg,
+            label=str(p["label"]),
+            cwd_literal=cwd_literal,
+            resume_session=str(p.get("resume_session") or ""),
+            capture_tmp_expr=capture_tmp_expr,
+        )
+        _write_utf8(
+            wd / "launcher.ps1",
+            _pwsh_code(
+                cmd_fragment,
+                cwd=exec_dir_str,
+                backend=cfg.backend,
+                command_line=cmd_fragment,
+                capture_output_path=capture_output_path,
+            ),
+        )
 
         if progress:
             print(f"[ocsr] [{i+1}/{len(parsed)}] 已就绪: {p['label']} ({p['model']}) → {p['output']}")
@@ -1957,8 +1965,26 @@ def _dispatch_batch(
                          capture_reply_fallback=capture_reply_fallback,
                          nudge_missing_output=nudge_missing_output)
         _record_resume_session(parsed, ledger)
+        def _same_dir(a: Path, b_str: str) -> bool:
+            if not b_str:
+                return False
+            b = Path(b_str)
+            try:
+                return os.path.samefile(a, b)
+            except OSError:
+                return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(os.path.realpath(str(b)))
+
+        is_converge_ctx = bool(
+            converge_invocation_id
+            or (ledger is not None and ledger.name == CONVERGE_LEDGER_NAME)
+        )
+        is_shared_workdir = (
+            not is_converge_ctx
+            and any(_same_dir(output_dir, str(p.get("execution_dir") or "")) for p in parsed)
+        )
         if _collision_report(output_dir, snapshot_before, expected_names, ledger,
-                              allow_overwrite=frozenset(allow_overwrite or ())):
+                              allow_overwrite=frozenset(allow_overwrite or ()),
+                              shared_workdir=is_shared_workdir):
             return EXIT_PATH_COLLISION
         return rc
 
@@ -2101,9 +2127,10 @@ def cmd_dispatch(args) -> int:
             "reasoning_effort": cfg.reasoning_effort,
             "artifact_mode": cfg.artifact_mode,
         })
-    # 检查 output 路径冲突
+    # 检查 output 路径冲突（规范化大小写与符号链接，防止 Windows 大小写别名绕过）
     outputs = [p["output"] for p in parsed]
-    if len(outputs) != len(set(str(o) for o in outputs)):
+    canonical_outputs = [os.path.normcase(os.path.realpath(str(o))) for o in outputs]
+    if len(canonical_outputs) != len(set(canonical_outputs)):
         print("❌ output 路径冲突（output-pattern 产生了重复文件名）", file=sys.stderr)
         return 1
 
@@ -2757,24 +2784,26 @@ def _watch_loop(
                                         continue
                                 print(f"[ocsr] ⚠️ {p['label']} 续接已完成但仍未写入期望产物"
                                       f" → 按确定性失败收口")
+                    backend_name = p.get("backend") or "opencode"
                     if mismatch:
                         od = "error:exit_0_name_mismatch"
-                        reason = "opencode_exit_0_name_mismatch"
+                        reason = f"{backend_name}_exit_0_name_mismatch"
                         human = (f"[ocsr] ⚠️ {p['label']} 期望产物未落盘，但检测到疑似产物"
                                  f"命名与 pattern 不符：{', '.join(mismatch[:5])}"
                                  f"（产物或已有效落盘——先核对文件名再判定，勿按 0 产物重派）")
                     else:
                         od = "error:exit_0_no_artifact"
-                        reason = "opencode_exit_0_no_artifact"
-                        human = (f"[ocsr] ❌ {p['label']} opencode 正常退出 (exit=0) 但期望产物未落盘"
+                        reason = f"{backend_name}_exit_0_no_artifact"
+                        human = (f"[ocsr] ❌ {p['label']} {backend_name} 正常退出 (exit=0) 但期望产物未落盘"
                                  f" → 优先怀疑写入路径错误（见收口的 path_anomaly 记录）")
                 else:
+                    backend_name = p.get("backend") or "opencode"
                     od = _parse_outcome_detail("error", exit_code=exit_code, log_text=log_text)
-                    reason = f"opencode_exit_{exit_code}"
-                    human = f"[ocsr] ❌ {p['label']} opencode 退出 exit={exit_code}"
+                    reason = f"{backend_name}_exit_{exit_code}"
+                    human = f"[ocsr] ❌ {p['label']} {backend_name} 退出 exit={exit_code}"
                 _append_telemetry(p["model"], _normalize_role(role), "detached", "error",
                                   round(elapsed, 1), len(log_text),
-                                  f"opencode exit={exit_code}, log={log_text[:200]}",
+                                  f"{backend_name} exit={exit_code}, log={log_text[:200]}",
                                   prompt_size_bytes=p.get("prompt_size_bytes", 0),
                                   task_id=task_id, label=p.get("label", ""),
                                   plan_ref=plan_ref,
@@ -3812,13 +3841,10 @@ def cmd_preflight(args) -> int:
         )
         _write_utf8(wd / "prompt.txt", probe_prompt)
         _backends.write_dispatch_meta(wd, cfg)
-        if backend_arg == _backends.BACKEND_OPENCODE:
-            model_arg = f'-m {model} --title "ocsr-preflight"'
-            launcher = _pwsh_code(model_arg, backend=backend_arg)
-        else:
-            cwd_lit = _native_path_str(wd).replace("'", "''")
-            cmd_frag = adapter.build_preflight_fragment(cfg, cwd_literal=cwd_lit)
-            launcher = _pwsh_code(cmd_frag, cwd=str(wd), backend=backend_arg, command_line=cmd_frag)
+        preflight_cwd = str(Path.cwd()) if backend_arg == _backends.BACKEND_OPENCODE else str(wd)
+        cwd_lit = _native_path_str(preflight_cwd).replace("'", "''")
+        cmd_frag = adapter.build_preflight_fragment(cfg, cwd_literal=cwd_lit)
+        launcher = _pwsh_code(cmd_frag, cwd=preflight_cwd, backend=backend_arg, command_line=cmd_frag)
         _write_utf8(wd / "launcher.ps1", launcher)
         try:
             _launch_worker(wd)

@@ -397,19 +397,25 @@ class OpenCodeAdapter(BackendAdapter):
         capture_tmp_expr: str = "",
     ) -> str:
         safe_label = re.sub(r"[^\w\u4e00-\u9fff-]", "_", str(label))[:30]
-        session_arg = f"--session {resume_session} " if resume_session else ""
-        model_arg = f'{session_arg}-m {cfg.cli_model} --title "ocsr-{safe_label}"'
-        return f"& opencode run $prompt --format json --standalone {model_arg} '{cwd_literal}'"
+        session_arg = f"--session '{_ps_single_quote(resume_session)}' " if resume_session else ""
+        model_arg = f"{session_arg}-m '{_ps_single_quote(cfg.cli_model)}' --title \"ocsr-{safe_label}\""
+        # 通过 stdin 传入 $prompt，避免 Windows 命令行长度/引号转义失真；
+        # 绝不在末尾追加路径位置参数（opencode run 将位置参数视为消息文本，会吞掉 $prompt）。
+        # 工作目录已由 launcher 前置 Set-Location 与 $env:PWD 保证。
+        return f"$prompt | & opencode run --format json --standalone {model_arg}"
 
     def build_resume_argv(self, meta: dict[str, Any], session_id: str) -> list[str]:
+        # 调用方需先切到 execution_dir（并设 PWD），再通过 UTF-8 stdin 传入续接 prompt。
         return [
-            "opencode", "run", "<RESUME_PROMPT>", "--format", "json", "--standalone",
+            "opencode", "run", "--format", "json", "--standalone",
             "--session", session_id, "-m", str(meta.get("cli_model") or meta.get("model") or ""),
-            "--dir", str(meta.get("work_dir") or meta.get("execution_dir") or ""),
         ]
 
     def build_preflight_fragment(self, cfg: ExecutionConfig, *, cwd_literal: str) -> str:
-        return f'& opencode run $prompt --format json --standalone -m {cfg.cli_model} --title "ocsr-preflight" \'{cwd_literal}\''
+        return (
+            f"$prompt | & opencode run --format json --standalone "
+            f"-m '{_ps_single_quote(cfg.cli_model)}' --title \"ocsr-preflight\""
+        )
 
 
 class CodexAdapter(BackendAdapter):
@@ -468,15 +474,17 @@ class CodexAdapter(BackendAdapter):
         sandbox = cfg.sandbox or SANDBOX_WORKSPACE_WRITE
         effort_part = self._effort_fragment(cfg.reasoning_effort)
         out_part = f" --output-last-message {capture_tmp_expr}" if capture_tmp_expr else ""
+        approval_cfg = "-c 'approval_policy=\"never\"'"
         if resume_session:
-            # Phase 0 实证：前置 --sandbox 真实生效，resume 使用当前工作目录（launcher 已 Set-Location）。
+            # 实证：codex 顶层 -a never 不会转发到本地 exec，必须用 -c 'approval_policy="never"'；
+            # 前置 --sandbox 真实生效，resume 使用当前工作目录（launcher 已 Set-Location）。
             return (
-                f"$prompt | & codex exec --sandbox {sandbox} --skip-git-repo-check --color never "
+                f"$prompt | & codex exec {approval_cfg} --sandbox {sandbox} --skip-git-repo-check --color never "
                 f"resume --json -m '{_ps_single_quote(cfg.cli_model)}'{effort_part}{out_part} "
                 f"'{_ps_single_quote(resume_session)}' -"
             )
         return (
-            f"$prompt | & codex exec --cd '{cwd_literal}' --sandbox {sandbox} "
+            f"$prompt | & codex exec {approval_cfg} --cd '{cwd_literal}' --sandbox {sandbox} "
             f"--skip-git-repo-check --color never --json "
             f"-m '{_ps_single_quote(cfg.cli_model)}'{effort_part}{out_part} -"
         )
@@ -484,7 +492,8 @@ class CodexAdapter(BackendAdapter):
     def build_resume_argv(self, meta: dict[str, Any], session_id: str) -> list[str]:
         sandbox = str(meta.get("sandbox_requested") or SANDBOX_WORKSPACE_WRITE)
         argv = [
-            "codex", "exec", "--sandbox", sandbox, "--skip-git-repo-check",
+            "codex", "exec", "-c", 'approval_policy="never"',
+            "--sandbox", sandbox, "--skip-git-repo-check",
             "--color", "never", "resume", "--json",
             "-m", str(meta.get("cli_model") or meta.get("model") or ""),
         ]
@@ -497,7 +506,7 @@ class CodexAdapter(BackendAdapter):
     def build_preflight_fragment(self, cfg: ExecutionConfig, *, cwd_literal: str) -> str:
         effort_part = self._effort_fragment(cfg.reasoning_effort)
         return (
-            f"$prompt | & codex exec --cd '{cwd_literal}' --sandbox read-only "
+            f"$prompt | & codex exec -c 'approval_policy=\"never\"' --cd '{cwd_literal}' --sandbox read-only "
             f"--skip-git-repo-check --color never --json "
             f"-m '{_ps_single_quote(cfg.cli_model)}'{effort_part} -"
         )
