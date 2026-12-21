@@ -81,13 +81,16 @@ class DispatchRootDecoupleTest(unittest.TestCase):
                 self.assertIn("roots", data)
 
     def test_launcher_actually_changes_directory(self):
-        # --work-dir 必须真正接线到 launcher：Set-Location 在 opencode 之前执行，
-        # 且 opencode 的位置参数目录（仅对 git 项目目录生效）与之一致
+        # --work-dir 必须真正接线到 launcher：Set-Location 与 $env:PWD 在 opencode 之前执行，
+        # 且绝不把目录拼到 opencode run 末尾作为位置参数（否则 opencode 会把路径当消息吞掉 $prompt）。
         script = mod._pwsh_code("-m vendor/model-a --title t", cwd="C:/wt/foo")
         self.assertIn("Set-Location -LiteralPath 'C:/wt/foo'", script)
+        self.assertIn("$env:PWD = 'C:/wt/foo'", script)
         self.assertLess(script.index("Set-Location"), script.index("& opencode run"))
-        # 位置参数目录在 opencode 命令末尾（git 项目目录时被 opencode 采纳）
-        self.assertIn("'C:/wt/foo'", script.split("& opencode run")[1])
+        opencode_line = [ln for ln in script.splitlines() if "& opencode run" in ln][0]
+        self.assertIn("$prompt | & opencode run --format json --standalone", opencode_line)
+        self.assertNotIn("--auto", opencode_line)
+        self.assertNotIn("'C:/wt/foo'", opencode_line)
 
 
 if __name__ == "__main__":

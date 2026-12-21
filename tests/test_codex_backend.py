@@ -275,7 +275,7 @@ def test_codex_launcher_uses_shared_skeleton_and_atomic_capture(tmp_path: Path):
         cfg, label="audit", cwd_literal=cwd_lit,
         capture_tmp_expr='"$PSScriptRoot/last-message.tmp"',
     )
-    assert "codex exec" in cmd_fresh
+    assert "codex exec -c 'approval_policy=\"never\"'" in cmd_fresh
     assert "--sandbox read-only" in cmd_fresh
     assert "--skip-git-repo-check" in cmd_fresh
     assert "--output-last-message" in cmd_fresh
