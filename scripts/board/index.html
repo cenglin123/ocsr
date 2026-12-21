@@ -385,8 +385,8 @@ td.ok{color:var(--green)}td.bad{color:var(--red)}td.warn{color:var(--yellow)}
   <select id="view-mode" title="展示方式" aria-label="展示方式"></select>
   <span class="toolbar-sep worker-only"></span>
   <input class="worker-only" id="new-group" placeholder="新分组名（回车）" aria-label="新分组名">
-  <button class="worker-only" id="btn-archive-done" title="归档当前筛选结果中所有已结束的卡片">归档已结束</button>
-  <button class="worker-only" id="btn-show-hidden" title="查看或恢复已归档的卡片与组">已归档 (0)</button>
+  <button id="btn-archive-done" title="归档当前筛选结果中所有已结束的任务或卡片">归档已结束</button>
+  <button id="btn-show-hidden" title="查看或恢复已归档的任务或卡片">已归档 (0)</button>
   <span class="toolbar-sep"></span>
   <button id="btn-refresh" title="强制重扫（绕过服务端缓存）">⟳ 刷新</button>
   <button id="btn-roots">⚙ 扫描目录</button>
@@ -432,6 +432,7 @@ function loadPref(name,fallback){try{return localStorage.getItem(name)||fallback
 function savePref(name,value){try{localStorage.setItem(name,value);}catch(e){}}
 const hidden=loadSet("ocsr-board-hidden");
 const hiddenGroups=loadSet("ocsr-board-hidden-groups");
+const hiddenOrgRuns=loadSet("ocsr-board-hidden-org");
 const collapsedGroups=loadSet("ocsr-board-collapsed");
 const expandedGroups=loadSet("ocsr-board-expanded");
 const pendingGroups=new Set();
@@ -440,7 +441,7 @@ const collapsedOrgNodes=new Set();
 const orgRunOpen=new Map();
 const unitDetailCache=new Map();
 const GROUP_LIMIT=6;
-let showHidden=false,dragging=null,suspend=false,needsRender=false,reqSeq=0,focusGroup="",truncWarned=false;
+let showHidden=false,showHiddenOrg=false,dragging=null,suspend=false,needsRender=false,reqSeq=0,focusGroup="",truncWarned=false;
 let activeTab=loadPref("ocsr-board-tab","");
 let tabChosen=activeTab==="org"||activeTab==="workers";
 let autoTabResolved=tabChosen,selectedUnit=null,unitReqSeq=0,toastTimer=null,pollMs=5000,shuttingDown=false;
@@ -683,10 +684,13 @@ function sortOrgRuns(runs){
   else if(mode==="status")arr.sort((a,b)=>(a.run_status==="active"?0:1)-(b.run_status==="active"?0:1)||(b.created_at||"").localeCompare(a.created_at||""));
   else arr.sort((a,b)=>(b.created_at||"").localeCompare(a.created_at||""));return arr;
 }
-function buildOrgView(ignoreStatus=false){
+function isOrgArchived(run){return hiddenOrgRuns.has(String(run.run_id));}
+function isOrgDone(run){return runMix(run).c.active===0;}
+function buildOrgView(ignoreStatus=false,hiddenMode=showHiddenOrg){
   const st=ignoreStatus?"all":$("f-status").value,mo=$("f-model").value,q=$("f-q").value.trim().toLowerCase();
   const result=[];
   for(const run of sortOrgRuns(DATA.org_runs||[])){
+    const archived=isOrgArchived(run);if(hiddenMode?!archived:archived)continue;
     if(!timeOk(run.created_at))continue;
     const runQueryMatch=!q||[run.run_id,run.goal,run.run_dir].join(" ").toLowerCase().includes(q);
     const entries=getOrgEntries(run),matched=[];
@@ -720,15 +724,16 @@ function markContext(item){
 function renderOrgChips(view){
   // 计数 = 在时间 / 模型 / 关键字筛选下“直接匹配”的单元数（不含为展示层级补出的上级）。
   const f=orgFilters(),c={active:0,succeeded:0,failed:0,timed_out:0,aborted:0,uncertain:0};
-  for(const run of DATA.org_runs||[]){
+  const pool=(DATA.org_runs||[]).filter(r=>showHiddenOrg?isOrgArchived(r):!isOrgArchived(r));
+  for(const run of pool){
     if(!timeOk(run.created_at))continue;const rm=runQueryMatches(run,f.q);
     for(const e of getOrgEntries(run)){if(!nodeMatches(e.node,f,rm,true))continue;const cat=orgCategory(e.node.status);if(cat in c)c[cat]++;}
   }
   const chip=(status,label,color)=>`<button class="chip${f.st===status?" on":""}" data-st="${status}" aria-pressed="${f.st===status}" title="点击筛选；再点取消">${label}<b${color?` style="color:${color}"`:""}>${c[status]}</b></button>`;
-  const total=allOrgEntries().length,shown=view.reduce((n,item)=>n+item.matchedCount,0);
+  const total=pool.reduce((n,r)=>n+getOrgEntries(r).length,0),shown=view.reduce((n,item)=>n+item.matchedCount,0);
   $("chips").innerHTML=chip("active","运行中","var(--accent)")+chip("succeeded","成功","var(--green)")+
     chip("failed","失败","var(--red)")+chip("timed_out","超时","var(--yellow)")+chip("aborted","停止","")+chip("uncertain","不明","")+
-    `<span class="chip static">显示 ${shown} / ${total} 个单元 · ${view.length} / ${(DATA.org_runs||[]).length} 个任务</span>`;
+    `<span class="chip static">显示 ${shown} / ${total} 个单元 · ${view.length} / ${pool.length} 个任务</span>`;
 }
 function artifactChips(node){
   const arts=Array.isArray(node.artifacts)?node.artifacts:[];if(!arts.length)return "";
@@ -806,8 +811,14 @@ function renderOrgRuns(view){
   $("groups").hidden=true;$("focus-slot").innerHTML="";$("history-section").hidden=true;$("org-runs").hidden=false;
   let html=`<div class="section-intro"><div><h2>任务拓扑</h2><p>每个单元首行是任务与状态，次行是模型 · 后端 · 耗时 · 额度；点击查看任务原文、裁决、交付物与日志。</p></div>
     <div class="org-legend"><span class="legend-item"><i class="legend-dot orchestrator"></i>编排</span><span class="legend-item"><i class="legend-dot worker"></i>执行</span><span class="legend-item"><i class="legend-dot reviewer"></i>审查</span></div></div>`;
+  const allRuns=DATA.org_runs||[],unarchivedRuns=allRuns.filter(r=>!isOrgArchived(r));
+  const archivedView=buildOrgView(false,true);
+  $("btn-show-hidden").textContent=(showHiddenOrg?"返回主视图":"已归档")+` (${archivedView.length})`;
+  $("btn-archive-done").textContent=showHiddenOrg?"恢复当前筛选":"归档已结束";
   if(!view.length){
-    if(!(DATA.org_runs||[]).length)html+=emptyPanel("暂无组织任务",DATA.workers.length?"单次派发记录在另一个 Tab 中。":"组织运行记录出现后会自动显示在这里。",DATA.workers.length?`<button data-empty-act="workers">查看单次派发 (${DATA.workers.length})</button>`:"");
+    if(!allRuns.length)html+=emptyPanel("暂无组织任务",DATA.workers.length?"单次派发记录在另一个 Tab 中。":"组织运行记录出现后会自动显示在这里。",DATA.workers.length?`<button data-empty-act="workers">查看单次派发 (${DATA.workers.length})</button>`:"");
+    else if(!unarchivedRuns.length&&!showHiddenOrg)html+=emptyPanel("组织任务均已归档",`共有 ${allRuns.length} 个组织任务，当前没有未归档任务。你可以查看归档，或切到单次派发。`,`<button data-empty-act="archived-org">查看已归档 (${allRuns.length})</button>${DATA.workers.length?`<button data-empty-act="workers">查看单次派发 (${DATA.workers.length})</button>`:""}`);
+    else if(showHiddenOrg&&!allRuns.some(isOrgArchived))html+=emptyPanel("没有已归档的组织任务","归档后的组织任务会集中在这里，并可随时恢复。",`<button data-empty-act="archived-org">返回组织树</button>`);
     else html+=emptyPanel("当前筛选没有匹配的组织单元","组织树的时间筛选按任务创建时间计算；状态、模型和关键字按单元计算。",clearFiltersButton());
     $("org-runs").innerHTML=html;return;
   }
@@ -824,7 +835,7 @@ function renderOrgRuns(view){
       <span class="org-run-stats"><span class="badge b-${rs.cls}">${esc(rs.label)}</span>${mix.html}<span>${countText}</span><time datetime="${esc(r.created_at||"")}" title="创建于 ${esc(fmtDateTime(r.created_at))}">${fmtTime(r.created_at)}</time></span>
       <span class="org-budget" title="已消费 ${consumed} / 上限 ${max} 次调用"><span>调用 ${consumed}/${max}</span><span class="org-bar"><i style="width:${pct}%${pct>=90?";background:var(--yellow)":""}"></i></span></span></summary>
       <div class="org-body">${item.entries.length?($("view-mode").value==="list"?renderOrgTable(item):renderOrgTree(item)):'<div class="empty" style="padding:14px">尚未派发任何单元</div>'}
-      <div class="org-run-foot"><span class="run-path" title="${esc(r.run_dir||"")}">${esc(rid)}${r.run_dir?` · ${esc(r.run_dir)}`:""}</span>${copyBtn(r.run_dir,"复制目录","已复制 run 目录")}
+      <div class="org-run-foot"><span class="run-path" title="${esc(r.run_dir||"")}">${esc(rid)}${r.run_dir?` · ${esc(r.run_dir)}`:""}</span>${copyBtn(r.run_dir,"复制目录","已复制 run 目录")}<button class="copy-btn" data-org-act="hide" data-run-id="${esc(rid)}" title="${isOrgArchived(r)?"恢复到组织树主视图":"归档该组织任务（仅隐藏显示，不删除磁盘文件）"}">${isOrgArchived(r)?"恢复":"归档"}</button>
       <span class="run-budget-detail" title="根可用：run 根剩余可分配；子树预留：已分给子编排器的额度；冻结：异常单元暂扣、待回收">根可用 ${esc(b.root_available??0)} · 子树预留 ${esc(b.reserved??0)} · 冻结 ${esc(b.held??0)}</span></div></div></details>`;
   });
   html+="</div>";$("org-runs").innerHTML=html;
@@ -908,7 +919,7 @@ async function load(force){
     const sig=JSON.stringify(Object.assign({},data,{generated_at:""})),changed=!!force||sig!==lastSig;lastSig=sig;
     DATA=Object.assign({workers:[],org_runs:[],history:[],assignments:{},roots:[],custom_roots:[],ignored_roots:[]},data);
     if(!Array.isArray(DATA.org_runs))DATA.org_runs=[];
-    if(!autoTabResolved){const hasActiveOrg=(DATA.org_runs||[]).some(r=>r.run_status==="active"),hasRunningWorker=DATA.workers.some(w=>w.status==="running");activeTab=(hasActiveOrg&&!hasRunningWorker)||(DATA.org_runs.length&&!DATA.workers.some(w=>!isArchived(w)))?"org":"workers";autoTabResolved=true;}
+    if(!autoTabResolved){const hasActiveOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r)&&r.run_status==="active"),hasRunningWorker=DATA.workers.some(w=>w.status==="running"),hasVisibleOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r));activeTab=(hasActiveOrg&&!hasRunningWorker)||(hasVisibleOrg&&!DATA.workers.some(w=>!isArchived(w)))?"org":"workers";autoTabResolved=true;}
     $("live-state").classList.remove("offline");$("live-text").textContent="只读连接正常";
     // 数据未变化时不重绘：保留文本选区、hover、展开的下拉框与滚动位置；每 60s 兜底重绘一次刷新相对时间。
     if(!changed&&!needsRender&&Date.now()-lastRenderAt<60e3){renderMeta();return true;}
@@ -1123,7 +1134,16 @@ document.addEventListener("click",async e=>{
   if(emptyBtn){const act=emptyBtn.dataset.emptyAct;
     if(act==="clear"){const s=controls[activeTab];s.status="all";s.model="all";s.time="all";s.q="";syncControls();render();}
     if(act==="archived"){if(activeTab!=="workers")switchTab("workers");showHidden=!showHidden;render();}
+    if(act==="archived-org"){if(activeTab!=="org")switchTab("org");showHiddenOrg=!showHiddenOrg;render();}
     if(act==="org"||act==="workers")switchTab(act);return;}
+  const orgActBtn=e.target.closest("[data-org-act]");
+  if(orgActBtn){const rid=orgActBtn.dataset.runId,act=orgActBtn.dataset.orgAct;
+    if(act==="hide"&&rid){const wasArchived=hiddenOrgRuns.has(rid);
+      wasArchived?hiddenOrgRuns.delete(rid):hiddenOrgRuns.add(rid);
+      saveSet("ocsr-board-hidden-org",hiddenOrgRuns);
+      if(!wasArchived&&selectedUnit&&selectedUnit.runId===rid)closeUnitDrawer();
+      render();toast(wasArchived?"已恢复组织任务":"已归档组织任务，点「已归档」可查看或恢复");}
+    return;}
   const openBtn=e.target.closest("[data-open-unit]");
   if(openBtn){openUnit(openBtn.dataset.runId,openBtn.dataset.unitId);return;}
   const nodeToggle=e.target.closest("[data-node-toggle]");
@@ -1198,8 +1218,18 @@ async function addRoot(){
 }
 $("btn-root-add").addEventListener("click",addRoot);
 $("root-path").addEventListener("keydown",e=>{if(e.key==="Enter")addRoot();});
-$("btn-show-hidden").addEventListener("click",()=>{showHidden=!showHidden;render();});
+$("btn-show-hidden").addEventListener("click",()=>{if(activeTab==="org")showHiddenOrg=!showHiddenOrg;else showHidden=!showHidden;render();});
 $("btn-archive-done").addEventListener("click",()=>{
+  if(activeTab==="org"){
+    const view=buildOrgView(false,showHiddenOrg);
+    if(showHiddenOrg){if(!view.length){toast("当前筛选下没有已归档组织任务");return;}
+      for(const item of view)hiddenOrgRuns.delete(String(item.run.run_id));
+      saveSet("ocsr-board-hidden-org",hiddenOrgRuns);render();toast(`已恢复 ${view.length} 个组织任务`);return;}
+    const done=view.map(item=>item.run).filter(r=>isOrgDone(r)&&!isOrgArchived(r));
+    if(!done.length){toast("当前筛选下没有可归档的已结束组织任务");return;}
+    for(const r of done){const rid=String(r.run_id);hiddenOrgRuns.add(rid);if(selectedUnit&&selectedUnit.runId===rid)closeUnitDrawer();}
+    saveSet("ocsr-board-hidden-org",hiddenOrgRuns);render();toast(`已归档 ${done.length} 个组织任务，点「已归档」可查看或恢复`);return;
+  }
   if(showHidden){const list=visibleWorkers();if(!list.length){toast("当前筛选下没有已归档卡片");return;}
     for(const w of list)unarchiveOne(w);saveSet("ocsr-board-hidden",hidden);saveSet("ocsr-board-hidden-groups",hiddenGroups);render();toast(`已恢复 ${list.length} 张`);return;}
   const done=visibleWorkers().filter(w=>w.badge!=="active"&&!isArchived(w));if(!done.length){toast("当前筛选下没有可归档的已结束卡片");return;}
