@@ -908,7 +908,7 @@ async function load(force){
     const sig=JSON.stringify(Object.assign({},data,{generated_at:""})),changed=!!force||sig!==lastSig;lastSig=sig;
     DATA=Object.assign({workers:[],org_runs:[],history:[],assignments:{},roots:[],custom_roots:[],ignored_roots:[]},data);
     if(!Array.isArray(DATA.org_runs))DATA.org_runs=[];
-    if(!autoTabResolved){activeTab=DATA.org_runs.length&&!DATA.workers.some(w=>!isArchived(w))?"org":"workers";autoTabResolved=true;}
+    if(!autoTabResolved){const hasActiveOrg=(DATA.org_runs||[]).some(r=>r.run_status==="active"),hasRunningWorker=DATA.workers.some(w=>w.status==="running");activeTab=(hasActiveOrg&&!hasRunningWorker)||(DATA.org_runs.length&&!DATA.workers.some(w=>!isArchived(w)))?"org":"workers";autoTabResolved=true;}
     $("live-state").classList.remove("offline");$("live-text").textContent="只读连接正常";
     // 数据未变化时不重绘：保留文本选区、hover、展开的下拉框与滚动位置；每 60s 兜底重绘一次刷新相对时间。
     if(!changed&&!needsRender&&Date.now()-lastRenderAt<60e3){renderMeta();return true;}

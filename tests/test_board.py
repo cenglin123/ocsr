@@ -673,6 +673,20 @@ class ShutdownTest(unittest.TestCase):
         server.server_close()
         Handler.groups_path.unlink(missing_ok=True)
 
+    def test_read_history_skips_synthetic_dash_model_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "dispatch-log.jsonl"
+            log.write_text(
+                "\n".join([
+                    json.dumps({"label": "real-worker", "model": "deepseek/deepseek-flash", "outcome": "success"}),
+                    json.dumps({"label": "ghost-row", "model": "-", "outcome": "unexpected_write"}),
+                    json.dumps({"label": None, "model": "-", "outcome": "path_collision"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            rows = board.read_history(log, limit=20)
+            self.assertEqual([r["label"] for r in rows], ["real-worker"])
+
 
 if __name__ == "__main__":
     unittest.main()
