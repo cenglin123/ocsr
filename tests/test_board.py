@@ -687,6 +687,14 @@ class ShutdownTest(unittest.TestCase):
             rows = board.read_history(log, limit=20)
             self.assertEqual([r["label"] for r in rows], ["real-worker"])
 
+    def test_board_html_supports_org_run_archiving(self):
+        html = (Path(board.__file__).resolve().parent / "board" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="btn-archive-done"', html)
+        self.assertNotIn('class="worker-only" id="btn-archive-done"', html)
+        self.assertNotIn('class="worker-only" id="btn-show-hidden"', html)
+        self.assertIn("ocsr-board-hidden-org", html)
+        self.assertIn('data-org-act="hide"', html)
+
 
 if __name__ == "__main__":
     unittest.main()
