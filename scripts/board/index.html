@@ -1108,7 +1108,8 @@ function syncDrawerWithData(){
   // 轮询发现所选单元状态变化时静默刷新抽屉；若所属 run 已被移除或归档可见性与当前视图不符，立即关闭抽屉并取消在途请求。
   if(!selectedUnit||$("unit-drawer").hidden)return;
   const run=(DATA.org_runs||[]).find(r=>String(r.run_id)===String(selectedUnit.runId));
-  if(!run||isOrgArchived(run)!==showHiddenOrg){closeUnitDrawer();return;}
+  if(!run){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}
+  if(isOrgArchived(run)!==showHiddenOrg){closeUnitDrawer();return;}
   const node=findOrgNode(selectedUnit.runId,selectedUnit.unitId);
   if(!node){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}
   const sig=nodeSig(node);

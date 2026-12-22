@@ -1789,7 +1789,12 @@ def _dispatch_batch(
         w["reasoning_effort"] = cfg.reasoning_effort
         w["artifact_mode"] = cfg.artifact_mode
         exec_configs.append(cfg)
-        if not Path(w["prompt_file"]).is_file():
+        try:
+            prompt_exists = Path(w["prompt_file"]).is_file()
+        except OSError as exc:
+            print(f"❌ 无法访问 prompt 文件 {w['prompt_file']}: {exc}", file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
+        if not prompt_exists:
             print(f"❌ prompt 文件不存在: {w['prompt_file']}", file=sys.stderr)
             return 1
         w.setdefault("prompt_size_bytes", _resolve_prompt_size(w["prompt_file"]))
@@ -1798,9 +1803,9 @@ def _dispatch_batch(
     # 1) 所有 prompt 可按 UTF-8 读取且非空（utf-8-sig 去 BOM，避免纯 BOM 绕过或抛未捕获异常）
     # 2) 所有 worker 临时目录名为合法单段 Windows 安全路径且唯一（含大小写归一化）
     _WIN_RESERVED_NAMES = frozenset(
-        {"CON", "PRN", "AUX", "NUL"}
-        | {f"COM{n}" for n in range(1, 10)}
-        | {f"LPT{n}" for n in range(1, 10)}
+        {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+        | {f"COM{n}" for n in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3")}
+        | {f"LPT{n}" for n in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3")}
     )
     _INVALID_WD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
     validated_prompts: list[str] = []
@@ -1823,6 +1828,7 @@ def _dispatch_batch(
         base_stem = wd_name.split(".", 1)[0].upper()
         if (
             not wd_name
+            or len(wd_name) > 255
             or wd_name in (".", "..")
             or wd_name.endswith(".")
             or wd_name.endswith(" ")
@@ -1830,7 +1836,7 @@ def _dispatch_batch(
             or base_stem in _WIN_RESERVED_NAMES
         ):
             print(
-                f"❌ worker 目录名不合法（含保留名/非法字符或末尾点空格）: {w['label']!r} -> {wd_name!r}",
+                f"❌ worker 目录名不合法（含保留名/非法字符/超长或末尾点空格）: {w['label']!r} -> {wd_name!r}",
                 file=sys.stderr,
             )
             return EXIT_DETERMINISTIC_FAILURE
@@ -2159,7 +2165,12 @@ def cmd_dispatch(args) -> int:
         except ValueError as e:
             print(f"❌ {e}", file=sys.stderr)
             return 1
-        if not Path(prompt_file).is_file():
+        try:
+            prompt_exists = Path(prompt_file).is_file()
+        except OSError as exc:
+            print(f"❌ 无法访问 prompt 文件 {prompt_file}: {exc}", file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
+        if not prompt_exists:
             print(f"❌ prompt 文件不存在: {prompt_file}", file=sys.stderr)
             return 1
         prompt_size = _resolve_prompt_size(prompt_file)

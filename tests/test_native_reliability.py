@@ -325,6 +325,68 @@ def test_dispatch_batch_rejects_colliding_and_windows_unsafe_worker_dir_labels(t
     assert list(dispatch_root.iterdir()) == []
     assert "worker 目录名不合法" in capsys.readouterr().err
 
+    for bad_label in ("COM\u00b9.log", "LPT\u00b2", "CONIN$", "CONOUT$", "x" * 256):
+        with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
+            rc_bad = mod._dispatch_batch(
+                workers=[{
+                    "prompt_file": str(p1),
+                    "model": "deepseek/deepseek-flash",
+                    "label": bad_label,
+                    "output": out_dir / "bad_lbl.md",
+                    "backend": "opencode",
+                    "sandbox": None,
+                    "reasoning_effort": None,
+                    "artifact_mode": "worker-write",
+                }],
+                output_dir=out_dir,
+                work_dir=tmp_path,
+                dispatch_root=dispatch_root,
+                watch=False,
+            )
+        assert rc_bad == mod.EXIT_DETERMINISTIC_FAILURE
+        assert launched == []
+        assert list(dispatch_root.iterdir()) == []
+        err_line = capsys.readouterr().err.strip()
+        assert err_line.startswith("❌ worker 目录名不合法（含保留名/非法字符/超长或末尾点空格）:")
+
+
+def test_dispatch_batch_catches_prompt_stat_permission_error(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
+    monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
+    p1 = tmp_path / "locked.txt"
+    p1.write_text("hello\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    dispatch_root = tmp_path / "dispatch_root"
+    dispatch_root.mkdir()
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self: Path):
+        if self == p1:
+            raise PermissionError("access denied")
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    rc = mod._dispatch_batch(
+        workers=[{
+            "prompt_file": str(p1),
+            "model": "deepseek/deepseek-flash",
+            "label": "locked-worker",
+            "output": out_dir / "locked.md",
+            "backend": "opencode",
+            "sandbox": None,
+            "reasoning_effort": None,
+            "artifact_mode": "worker-write",
+        }],
+        output_dir=out_dir,
+        work_dir=tmp_path,
+        dispatch_root=dispatch_root,
+        watch=False,
+    )
+    assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+    assert list(dispatch_root.iterdir()) == []
+    assert capsys.readouterr().err.strip() == f"❌ 无法访问 prompt 文件 {p1}: access denied"
+
 
 def test_collision_report_shared_workdir_warns_without_ledger(tmp_path: Path, capsys):
     (tmp_path / "build.log").write_text("v1", encoding="utf-8")
