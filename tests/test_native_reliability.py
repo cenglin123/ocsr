@@ -169,3 +169,105 @@ def test_dispatch_batch_rejects_empty_prompt_before_launch(tmp_path: Path, monke
         )
     assert rc == mod.EXIT_DETERMINISTIC_FAILURE
     assert launched == []
+
+
+def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
+    monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
+    good_prompt = tmp_path / "good.txt"
+    good_prompt.write_text("do real work\n", encoding="utf-8")
+    bom_prompt = tmp_path / "bom.txt"
+    bom_prompt.write_bytes(b"\xef\xbb\xbf   \n")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    dispatch_root = tmp_path / "dispatch_root"
+    dispatch_root.mkdir()
+    launched = []
+    with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
+        rc = mod._dispatch_batch(
+            workers=[
+                {
+                    "prompt_file": str(good_prompt),
+                    "model": "deepseek/deepseek-flash",
+                    "label": "w1",
+                    "output": out_dir / "w1.md",
+                    "backend": "opencode",
+                    "sandbox": "",
+                    "reasoning_effort": None,
+                    "artifact_mode": "file",
+                },
+                {
+                    "prompt_file": str(bom_prompt),
+                    "model": "deepseek/deepseek-flash",
+                    "label": "w2",
+                    "output": out_dir / "w2.md",
+                    "backend": "opencode",
+                    "sandbox": "",
+                    "reasoning_effort": None,
+                    "artifact_mode": "file",
+                },
+            ],
+            output_dir=out_dir,
+            work_dir=tmp_path,
+            dispatch_root=dispatch_root,
+            watch=False,
+        )
+    assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+    assert launched == []
+    assert list(dispatch_root.iterdir()) == []
+
+
+def test_dispatch_batch_rejects_colliding_worker_dir_labels(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
+    monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
+    p1 = tmp_path / "p1.txt"
+    p2 = tmp_path / "p2.txt"
+    p1.write_text("prompt 1\n", encoding="utf-8")
+    p2.write_text("prompt 2\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    dispatch_root = tmp_path / "dispatch_root"
+    dispatch_root.mkdir()
+    launched = []
+    with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
+        rc = mod._dispatch_batch(
+            workers=[
+                {
+                    "prompt_file": str(p1),
+                    "model": "deepseek/deepseek-flash",
+                    "label": "a b",
+                    "output": out_dir / "a b.md",
+                    "backend": "opencode",
+                    "sandbox": "",
+                    "reasoning_effort": None,
+                    "artifact_mode": "file",
+                },
+                {
+                    "prompt_file": str(p2),
+                    "model": "deepseek/deepseek-flash",
+                    "label": "a_b",
+                    "output": out_dir / "a_b.md",
+                    "backend": "opencode",
+                    "sandbox": "",
+                    "reasoning_effort": None,
+                    "artifact_mode": "file",
+                },
+            ],
+            output_dir=out_dir,
+            work_dir=tmp_path,
+            dispatch_root=dispatch_root,
+            watch=False,
+        )
+    assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+    assert launched == []
+    assert list(dispatch_root.iterdir()) == []
+
+
+def test_collision_report_shared_workdir_warns_without_ledger(tmp_path: Path, capsys):
+    (tmp_path / "build.log").write_text("v1", encoding="utf-8")
+    before = mod._snapshot_dir(tmp_path)
+    (tmp_path / "build.log").write_text("v2-updated", encoding="utf-8")
+    rc = mod._collision_report(tmp_path, before, {"expected.md"}, ledger=None, shared_workdir=True)
+    assert rc is False
+    err = capsys.readouterr().err
+    assert "build.log" in err

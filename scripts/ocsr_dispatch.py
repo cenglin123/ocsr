@@ -1524,6 +1524,9 @@ def _collision_report(
     unexpected_new = sorted(n for n in after if n not in before and n not in ignore)
 
     if shared_workdir:
+        if overwritten:
+            print(f"[ocsr] ℹ️ 共享工作目录有 {len(overwritten)} 个既有文件变更（非阻塞）："
+                  f"{', '.join(overwritten[:5])}", file=sys.stderr)
         if overwritten or unexpected_new or declared:
             row = {
                 "event": "shared_workdir_changes",
@@ -1790,6 +1793,24 @@ def _dispatch_batch(
             print(f"❌ prompt 文件不存在: {w['prompt_file']}", file=sys.stderr)
             return 1
         w.setdefault("prompt_size_bytes", _resolve_prompt_size(w["prompt_file"]))
+
+    # 发射前统一预校验：
+    # 1) 所有 prompt 非空（utf-8-sig 去 BOM，避免纯 BOM 绕过校验且不残留半成品批目录）
+    # 2) 所有 worker 临时目录名唯一（含大小写归一化，避免 "a b" 与 "a_b" 撞同一目录）
+    validated_prompts: list[str] = []
+    seen_wd_names: set[str] = set()
+    for w in workers:
+        raw_prompt = Path(w["prompt_file"]).read_text(encoding="utf-8-sig")
+        if not raw_prompt.strip():
+            print(f"❌ {w['label']} prompt 文件为空或仅含空白，拒绝派发: {w['prompt_file']}", file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
+        validated_prompts.append(raw_prompt)
+        wd_name = str(w["label"]).replace("/", "-").replace(" ", "_")
+        wd_key = os.path.normcase(wd_name)
+        if wd_key in seen_wd_names:
+            print(f"❌ worker 目录名冲突（label 归一化后重复）: {w['label']!r} -> {wd_name!r}", file=sys.stderr)
+            return EXIT_DETERMINISTIC_FAILURE
+        seen_wd_names.add(wd_key)
     if output_dir.exists() and not output_dir.is_dir():
         print(f"❌ 输出目录不存在: {output_dir}（该路径已存在且不是目录）", file=sys.stderr)
         return 1
@@ -1830,11 +1851,8 @@ def _dispatch_batch(
         wd.mkdir(parents=True, exist_ok=True)
         work_dirs.append(wd)
 
-        # 复制 prompt（注入输出路径占位符）
-        prompt_content = Path(p["prompt_file"]).read_text(encoding="utf-8")
-        if not prompt_content.strip():
-            print(f"❌ {p['label']} prompt 文件为空或仅含空白，拒绝派发: {p['prompt_file']}", file=sys.stderr)
-            return EXIT_DETERMINISTIC_FAILURE
+        # 复制 prompt（复用已校验的去 BOM 文本，注入输出路径占位符）
+        prompt_content = validated_prompts[i]
         prompt_content = prompt_content.replace("{{OUTPUT_PATH}}", str(p["output"]))
         prompt_content = prompt_content.replace("{{OUTPUT_NAME}}", Path(p["output"]).name)
         prompt_content = prompt_content.replace("{{OUTPUT_DIR}}", str(output_dir))
