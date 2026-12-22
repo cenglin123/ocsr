@@ -1828,6 +1828,7 @@ def _dispatch_batch(
         base_stem = wd_name.split(".", 1)[0].upper()
         if (
             not wd_name
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in wd_name)
             or (len(wd_name.encode("utf-16-le")) // 2) > 255
             or wd_name in (".", "..")
             or wd_name.endswith(".")
