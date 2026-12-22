@@ -142,13 +142,15 @@ def test_collision_report_dedicated_dir_never_emits_synthetic_worker_telemetry(t
     assert rows[-1]["unexpected_new"] == ["scratch.txt"]
 
 
-def test_dispatch_batch_rejects_empty_prompt_before_launch(tmp_path: Path, monkeypatch):
+def test_dispatch_batch_rejects_empty_prompt_before_launch(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
     monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
     empty_prompt = tmp_path / "empty.txt"
     empty_prompt.write_text("   \n\t  ", encoding="utf-8")
     out_dir = tmp_path / "out"
     out_dir.mkdir()
+    dispatch_root = tmp_path / "dispatch_root"
+    dispatch_root.mkdir()
     launched = []
     with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
         rc = mod._dispatch_batch(
@@ -159,19 +161,22 @@ def test_dispatch_batch_rejects_empty_prompt_before_launch(tmp_path: Path, monke
                 "output": out_dir / "empty-test.md",
                 "prompt_size_bytes": 5,
                 "backend": "opencode",
-                "sandbox": "",
+                "sandbox": None,
                 "reasoning_effort": None,
-                "artifact_mode": "file",
+                "artifact_mode": "worker-write",
             }],
             output_dir=out_dir,
             work_dir=tmp_path,
+            dispatch_root=dispatch_root,
             watch=False,
         )
     assert rc == mod.EXIT_DETERMINISTIC_FAILURE
     assert launched == []
+    assert list(dispatch_root.iterdir()) == []
+    assert "prompt 文件为空或仅含空白" in capsys.readouterr().err
 
 
-def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path: Path, monkeypatch):
+def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
     monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
     good_prompt = tmp_path / "good.txt"
@@ -192,9 +197,9 @@ def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path
                     "label": "w1",
                     "output": out_dir / "w1.md",
                     "backend": "opencode",
-                    "sandbox": "",
+                    "sandbox": None,
                     "reasoning_effort": None,
-                    "artifact_mode": "file",
+                    "artifact_mode": "worker-write",
                 },
                 {
                     "prompt_file": str(bom_prompt),
@@ -202,9 +207,9 @@ def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path
                     "label": "w2",
                     "output": out_dir / "w2.md",
                     "backend": "opencode",
-                    "sandbox": "",
+                    "sandbox": None,
                     "reasoning_effort": None,
-                    "artifact_mode": "file",
+                    "artifact_mode": "worker-write",
                 },
             ],
             output_dir=out_dir,
@@ -215,9 +220,43 @@ def test_dispatch_batch_rejects_bom_only_prompt_and_leaves_no_batch_dir(tmp_path
     assert rc == mod.EXIT_DETERMINISTIC_FAILURE
     assert launched == []
     assert list(dispatch_root.iterdir()) == []
+    assert "prompt 文件为空或仅含空白" in capsys.readouterr().err
 
 
-def test_dispatch_batch_rejects_colliding_worker_dir_labels(tmp_path: Path, monkeypatch):
+def test_dispatch_batch_rejects_invalid_utf8_prompt_cleanly(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
+    monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
+    bad_prompt = tmp_path / "bad.txt"
+    bad_prompt.write_bytes(b"\xff\xfeinvalid")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    dispatch_root = tmp_path / "dispatch_root"
+    dispatch_root.mkdir()
+    launched = []
+    with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
+        rc = mod._dispatch_batch(
+            workers=[{
+                "prompt_file": str(bad_prompt),
+                "model": "deepseek/deepseek-flash",
+                "label": "bad-utf8",
+                "output": out_dir / "bad.md",
+                "backend": "opencode",
+                "sandbox": None,
+                "reasoning_effort": None,
+                "artifact_mode": "worker-write",
+            }],
+            output_dir=out_dir,
+            work_dir=tmp_path,
+            dispatch_root=dispatch_root,
+            watch=False,
+        )
+    assert rc == mod.EXIT_DETERMINISTIC_FAILURE
+    assert launched == []
+    assert list(dispatch_root.iterdir()) == []
+    assert "无法读取 UTF-8 prompt 文件" in capsys.readouterr().err
+
+
+def test_dispatch_batch_rejects_colliding_and_windows_unsafe_worker_dir_labels(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(mod, "_check_model_calls_disabled", lambda: None)
     monkeypatch.setattr(mod, "_validate_model_allowed", lambda _m: None)
     p1 = tmp_path / "p1.txt"
@@ -238,9 +277,9 @@ def test_dispatch_batch_rejects_colliding_worker_dir_labels(tmp_path: Path, monk
                     "label": "a b",
                     "output": out_dir / "a b.md",
                     "backend": "opencode",
-                    "sandbox": "",
+                    "sandbox": None,
                     "reasoning_effort": None,
-                    "artifact_mode": "file",
+                    "artifact_mode": "worker-write",
                 },
                 {
                     "prompt_file": str(p2),
@@ -248,9 +287,9 @@ def test_dispatch_batch_rejects_colliding_worker_dir_labels(tmp_path: Path, monk
                     "label": "a_b",
                     "output": out_dir / "a_b.md",
                     "backend": "opencode",
-                    "sandbox": "",
+                    "sandbox": None,
                     "reasoning_effort": None,
-                    "artifact_mode": "file",
+                    "artifact_mode": "worker-write",
                 },
             ],
             output_dir=out_dir,
@@ -261,6 +300,30 @@ def test_dispatch_batch_rejects_colliding_worker_dir_labels(tmp_path: Path, monk
     assert rc == mod.EXIT_DETERMINISTIC_FAILURE
     assert launched == []
     assert list(dispatch_root.iterdir()) == []
+    assert "worker 目录名冲突" in capsys.readouterr().err
+
+    # Trailing dot ("job.") is silently stripped on Windows and collides with "job"
+    with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
+        rc_dot = mod._dispatch_batch(
+            workers=[{
+                "prompt_file": str(p1),
+                "model": "deepseek/deepseek-flash",
+                "label": "job.",
+                "output": out_dir / "job_dot.md",
+                "backend": "opencode",
+                "sandbox": None,
+                "reasoning_effort": None,
+                "artifact_mode": "worker-write",
+            }],
+            output_dir=out_dir,
+            work_dir=tmp_path,
+            dispatch_root=dispatch_root,
+            watch=False,
+        )
+    assert rc_dot == mod.EXIT_DETERMINISTIC_FAILURE
+    assert launched == []
+    assert list(dispatch_root.iterdir()) == []
+    assert "worker 目录名不合法" in capsys.readouterr().err
 
 
 def test_collision_report_shared_workdir_warns_without_ledger(tmp_path: Path, capsys):

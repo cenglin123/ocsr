@@ -1109,8 +1109,10 @@ function syncDrawerWithData(){
   if(!selectedUnit||$("unit-drawer").hidden)return;
   const run=(DATA.org_runs||[]).find(r=>String(r.run_id)===String(selectedUnit.runId));
   if(!run||isOrgArchived(run)!==showHiddenOrg){closeUnitDrawer();return;}
-  const node=findOrgNode(selectedUnit.runId,selectedUnit.unitId),sig=nodeSig(node);
-  if(!node||sig===drawerSig)return;
+  const node=findOrgNode(selectedUnit.runId,selectedUnit.unitId);
+  if(!node){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}
+  const sig=nodeSig(node);
+  if(sig===drawerSig)return;
   const sel=window.getSelection&&window.getSelection();
   if(sel&&!sel.isCollapsed&&$("unit-drawer").contains(sel.anchorNode))return;
   drawerSig=sig;openUnit(selectedUnit.runId,selectedUnit.unitId,{silent:true});

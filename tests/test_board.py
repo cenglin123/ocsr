@@ -703,6 +703,7 @@ class ShutdownTest(unittest.TestCase):
         self.assertNotIn('w.status==="running"', html)
         self.assertIn('(run.run_status==="closed"||run.run_status==="aborted")&&runMix(run).c.active===0', html)
         self.assertIn('isOrgArchived(run)!==showHiddenOrg', html)
+        self.assertIn('if(!node){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}', html)
 
 
 if __name__ == "__main__":
