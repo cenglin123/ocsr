@@ -325,7 +325,7 @@ def test_dispatch_batch_rejects_colliding_and_windows_unsafe_worker_dir_labels(t
     assert list(dispatch_root.iterdir()) == []
     assert "worker 目录名不合法" in capsys.readouterr().err
 
-    for bad_label in ("COM\u00b9.log", "LPT\u00b2", "CONIN$", "CONOUT$", "x" * 256):
+    for bad_label in ("COM\u00b9.log", "LPT\u00b2", "CONIN$", "CONOUT$", "x" * 256, "\U0001f600" * 128):
         with patch.object(mod, "_launch_worker", side_effect=lambda wd: launched.append(wd)):
             rc_bad = mod._dispatch_batch(
                 workers=[{
