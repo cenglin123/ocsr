@@ -294,8 +294,8 @@ def _parse_history_lines(lines: list[str], records: list[dict[str, Any]]) -> Non
         label = entry.get("label")
         if not isinstance(label, str) or not label:
             continue  # 非字符串或空 label 会让 attach_telemetry 的字典键抛 TypeError
-        if entry.get("model") == "-":
-            continue  # 过滤历史遗留的合成碰撞幽灵行，避免污染看板单次派发列表
+        if entry.get("model") == "-" and entry.get("outcome") in ("path_collision", "unexpected_write"):
+            continue  # 仅过滤历史遗留的合成碰撞幽灵行，不误伤其他合法记录
         records.append(entry)
 
 

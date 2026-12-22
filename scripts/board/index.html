@@ -685,7 +685,7 @@ function sortOrgRuns(runs){
   else arr.sort((a,b)=>(b.created_at||"").localeCompare(a.created_at||""));return arr;
 }
 function isOrgArchived(run){return hiddenOrgRuns.has(String(run.run_id));}
-function isOrgDone(run){return runMix(run).c.active===0;}
+function isOrgDone(run){return (run.run_status==="closed"||run.run_status==="aborted")&&runMix(run).c.active===0;}
 function buildOrgView(ignoreStatus=false,hiddenMode=showHiddenOrg){
   const st=ignoreStatus?"all":$("f-status").value,mo=$("f-model").value,q=$("f-q").value.trim().toLowerCase();
   const result=[];
@@ -883,9 +883,10 @@ function switchTab(tab,manual=true){
 }
 function renderTabs(){
   for(const tab of["org","workers"]){const el=$("tab-"+tab),on=activeTab===tab;el.setAttribute("aria-selected",String(on));el.tabIndex=on?0:-1;}
-  $("tab-org-count").textContent=(DATA.org_runs||[]).length;$("tab-workers-count").textContent=DATA.workers.length;
-  $("tab-org-active").hidden=!(DATA.org_runs||[]).some(r=>r.run_status==="active");
-  $("tab-workers-active").hidden=!DATA.workers.some(w=>w.badge==="active");
+  const visibleOrg=(DATA.org_runs||[]).filter(r=>!isOrgArchived(r));
+  $("tab-org-count").textContent=visibleOrg.length;$("tab-workers-count").textContent=DATA.workers.length;
+  $("tab-org-active").hidden=!visibleOrg.some(r=>r.run_status==="active");
+  $("tab-workers-active").hidden=!DATA.workers.some(w=>!isArchived(w)&&w.badge==="active");
 }
 function focusSelector(el){
   // 重绘会替换 DOM；记录焦点元素的稳定选择器，重绘后还原，保证键盘操作不丢位置。
@@ -919,7 +920,7 @@ async function load(force){
     const sig=JSON.stringify(Object.assign({},data,{generated_at:""})),changed=!!force||sig!==lastSig;lastSig=sig;
     DATA=Object.assign({workers:[],org_runs:[],history:[],assignments:{},roots:[],custom_roots:[],ignored_roots:[]},data);
     if(!Array.isArray(DATA.org_runs))DATA.org_runs=[];
-    if(!autoTabResolved){const hasActiveOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r)&&r.run_status==="active"),hasRunningWorker=DATA.workers.some(w=>w.status==="running"),hasVisibleOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r));activeTab=(hasActiveOrg&&!hasRunningWorker)||(hasVisibleOrg&&!DATA.workers.some(w=>!isArchived(w)))?"org":"workers";autoTabResolved=true;}
+    if(!autoTabResolved){const hasActiveOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r)&&r.run_status==="active"),hasRunningWorker=DATA.workers.some(w=>!isArchived(w)&&w.badge==="active"),hasVisibleOrg=(DATA.org_runs||[]).some(r=>!isOrgArchived(r));activeTab=(hasActiveOrg&&!hasRunningWorker)||(hasVisibleOrg&&!DATA.workers.some(w=>!isArchived(w)))?"org":"workers";autoTabResolved=true;}
     $("live-state").classList.remove("offline");$("live-text").textContent="只读连接正常";
     // 数据未变化时不重绘：保留文本选区、hover、展开的下拉框与滚动位置；每 60s 兜底重绘一次刷新相对时间。
     if(!changed&&!needsRender&&Date.now()-lastRenderAt<60e3){renderMeta();return true;}
@@ -1104,8 +1105,10 @@ async function openUnit(runId,unitId,opts={}){
   }
 }
 function syncDrawerWithData(){
-  // 轮询发现所选单元状态变化时静默刷新抽屉；用户正在抽屉内选择文本时推迟。
+  // 轮询发现所选单元状态变化时静默刷新抽屉；若所属 run 已被移除或归档可见性与当前视图不符，立即关闭抽屉并取消在途请求。
   if(!selectedUnit||$("unit-drawer").hidden)return;
+  const run=(DATA.org_runs||[]).find(r=>String(r.run_id)===String(selectedUnit.runId));
+  if(!run||isOrgArchived(run)!==showHiddenOrg){closeUnitDrawer();return;}
   const node=findOrgNode(selectedUnit.runId,selectedUnit.unitId),sig=nodeSig(node);
   if(!node||sig===drawerSig)return;
   const sel=window.getSelection&&window.getSelection();
@@ -1134,7 +1137,7 @@ document.addEventListener("click",async e=>{
   if(emptyBtn){const act=emptyBtn.dataset.emptyAct;
     if(act==="clear"){const s=controls[activeTab];s.status="all";s.model="all";s.time="all";s.q="";syncControls();render();}
     if(act==="archived"){if(activeTab!=="workers")switchTab("workers");showHidden=!showHidden;render();}
-    if(act==="archived-org"){if(activeTab!=="org")switchTab("org");showHiddenOrg=!showHiddenOrg;render();}
+    if(act==="archived-org"){if(activeTab!=="org")switchTab("org");const s=controls.org;s.status="all";s.model="all";s.time="all";s.q="";showHiddenOrg=!showHiddenOrg;syncControls();render();}
     if(act==="org"||act==="workers")switchTab(act);return;}
   const orgActBtn=e.target.closest("[data-org-act]");
   if(orgActBtn){const rid=orgActBtn.dataset.runId,act=orgActBtn.dataset.orgAct;

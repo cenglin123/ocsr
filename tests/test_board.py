@@ -679,13 +679,18 @@ class ShutdownTest(unittest.TestCase):
             log.write_text(
                 "\n".join([
                     json.dumps({"label": "real-worker", "model": "deepseek/deepseek-flash", "outcome": "success"}),
+                    json.dumps({"label": "dash-ok", "model": "-", "outcome": "success"}),
                     json.dumps({"label": "ghost-row", "model": "-", "outcome": "unexpected_write"}),
                     json.dumps({"label": None, "model": "-", "outcome": "path_collision"}),
                 ]) + "\n",
                 encoding="utf-8",
             )
             rows = board.read_history(log, limit=20)
-            self.assertEqual([r["label"] for r in rows], ["real-worker"])
+            self.assertEqual([r["label"] for r in rows], ["real-worker", "dash-ok"])
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"label": "after-ghost", "model": "gpt-6.2-sol", "outcome": "success"}) + "\n")
+            rows2 = board.read_history(log, limit=20)
+            self.assertEqual([r["label"] for r in rows2], ["real-worker", "dash-ok", "after-ghost"])
 
     def test_board_html_supports_org_run_archiving(self):
         html = (Path(board.__file__).resolve().parent / "board" / "index.html").read_text(encoding="utf-8")
@@ -694,6 +699,10 @@ class ShutdownTest(unittest.TestCase):
         self.assertNotIn('class="worker-only" id="btn-show-hidden"', html)
         self.assertIn("ocsr-board-hidden-org", html)
         self.assertIn('data-org-act="hide"', html)
+        self.assertIn('w.badge==="active"', html)
+        self.assertNotIn('w.status==="running"', html)
+        self.assertIn('(run.run_status==="closed"||run.run_status==="aborted")&&runMix(run).c.active===0', html)
+        self.assertIn('isOrgArchived(run)!==showHiddenOrg', html)
 
 
 if __name__ == "__main__":
