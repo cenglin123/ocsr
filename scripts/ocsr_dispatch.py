@@ -1795,22 +1795,51 @@ def _dispatch_batch(
         w.setdefault("prompt_size_bytes", _resolve_prompt_size(w["prompt_file"]))
 
     # 发射前统一预校验：
-    # 1) 所有 prompt 非空（utf-8-sig 去 BOM，避免纯 BOM 绕过校验且不残留半成品批目录）
-    # 2) 所有 worker 临时目录名唯一（含大小写归一化，避免 "a b" 与 "a_b" 撞同一目录）
+    # 1) 所有 prompt 可按 UTF-8 读取且非空（utf-8-sig 去 BOM，避免纯 BOM 绕过或抛未捕获异常）
+    # 2) 所有 worker 临时目录名为合法单段 Windows 安全路径且唯一（含大小写归一化）
+    _WIN_RESERVED_NAMES = frozenset(
+        {"CON", "PRN", "AUX", "NUL"}
+        | {f"COM{n}" for n in range(1, 10)}
+        | {f"LPT{n}" for n in range(1, 10)}
+    )
+    _INVALID_WD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
     validated_prompts: list[str] = []
+    validated_wd_names: list[str] = []
     seen_wd_names: set[str] = set()
     for w in workers:
-        raw_prompt = Path(w["prompt_file"]).read_text(encoding="utf-8-sig")
+        try:
+            raw_prompt = Path(w["prompt_file"]).read_text(encoding="utf-8-sig")
+        except (UnicodeDecodeError, OSError) as exc:
+            print(
+                f"❌ {w['label']} 无法读取 UTF-8 prompt 文件 {w['prompt_file']}: {exc}",
+                file=sys.stderr,
+            )
+            return EXIT_DETERMINISTIC_FAILURE
         if not raw_prompt.strip():
             print(f"❌ {w['label']} prompt 文件为空或仅含空白，拒绝派发: {w['prompt_file']}", file=sys.stderr)
             return EXIT_DETERMINISTIC_FAILURE
         validated_prompts.append(raw_prompt)
-        wd_name = str(w["label"]).replace("/", "-").replace(" ", "_")
+        wd_name = str(w["label"]).replace("/", "-").replace("\\", "-").replace(" ", "_")
+        base_stem = wd_name.split(".", 1)[0].upper()
+        if (
+            not wd_name
+            or wd_name in (".", "..")
+            or wd_name.endswith(".")
+            or wd_name.endswith(" ")
+            or _INVALID_WD_CHARS.search(wd_name)
+            or base_stem in _WIN_RESERVED_NAMES
+        ):
+            print(
+                f"❌ worker 目录名不合法（含保留名/非法字符或末尾点空格）: {w['label']!r} -> {wd_name!r}",
+                file=sys.stderr,
+            )
+            return EXIT_DETERMINISTIC_FAILURE
         wd_key = os.path.normcase(wd_name)
         if wd_key in seen_wd_names:
             print(f"❌ worker 目录名冲突（label 归一化后重复）: {w['label']!r} -> {wd_name!r}", file=sys.stderr)
             return EXIT_DETERMINISTIC_FAILURE
         seen_wd_names.add(wd_key)
+        validated_wd_names.append(wd_name)
     if output_dir.exists() and not output_dir.is_dir():
         print(f"❌ 输出目录不存在: {output_dir}（该路径已存在且不是目录）", file=sys.stderr)
         return 1
@@ -1847,7 +1876,7 @@ def _dispatch_batch(
         if resume_session:
             p["resumed_from"] = resume_from
             p["resume_session"] = resume_session
-        wd = batch_dir / str(p["label"]).replace("/", "-").replace(" ", "_")
+        wd = batch_dir / validated_wd_names[i]
         wd.mkdir(parents=True, exist_ok=True)
         work_dirs.append(wd)
 
