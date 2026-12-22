@@ -702,7 +702,8 @@ class ShutdownTest(unittest.TestCase):
         self.assertIn('w.badge==="active"', html)
         self.assertNotIn('w.status==="running"', html)
         self.assertIn('(run.run_status==="closed"||run.run_status==="aborted")&&runMix(run).c.active===0', html)
-        self.assertIn('isOrgArchived(run)!==showHiddenOrg', html)
+        self.assertIn('if(!run){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}', html)
+        self.assertIn('if(isOrgArchived(run)!==showHiddenOrg){closeUnitDrawer();return;}', html)
         self.assertIn('if(!node){unitDetailCache.delete(unitKey(selectedUnit.runId,selectedUnit.unitId));closeUnitDrawer();return;}', html)
 
 
