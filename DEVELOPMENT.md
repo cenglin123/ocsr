@@ -12,6 +12,6 @@
 
 ## 当前状态
 
-- 全部测试绿（见 `docs/CURRENT.md` 最近复验记录；测试自带合成模型配置）；`verify_ocsr_skill.py` 离线校验通过
+- 全部测试绿（最近复验记录见 `docs/CHANGELOG.md`；测试自带合成模型配置）；`verify_ocsr_skill.py` 离线校验通过
 - 本仓是唯一 SSOT：cc-switch 直接从本仓根目录安装（单跳，与 converge-skill 同构）；早期曾短暂经 `cenglins-skills` 合集分发，2026-08-18 迁出
-- 已知边界见 `docs/pitfalls.md` 与 `refs/pitfalls-reference.md`
+- 已知边界见 `docs/pitfalls.md`、`refs/failure-modes.md` 与 `refs/dispatch-patterns.md`「失败看护与切换」

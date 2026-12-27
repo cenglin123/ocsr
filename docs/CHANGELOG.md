@@ -1,5 +1,76 @@
 # CHANGELOG
 
+## 2026-12-28
+
+### 面向 AI 的文字机械化与实证删减（Phase 3–4：对照实验与按结果删减）
+
+#### 实验结论表
+- 证据目录 `.review/ai-text-ab-20261228/`（**gitignored，本机留档**）：`score.py`（确定性正则评分 + Fisher 精确检验）、`results.json`（逐 trial verdict + 2×2 表 + p 值）、`summary.md`、`raw/<label>/`（96 份完整派发现场含 run.log）、`gen_prompts.py`（96 份 prompt 生成器，处理组仅在任务外加仓库原文规则块）。
+- 模型 `deepseek/deepseek-flash`，每组处理/对照各 n=6，fresh context，2026-12-28。
+
+| 组 | 规则主题 | 处理违规 | 对照违规 | Fisher p | 判定 |
+|---|---|---|---|---|---|
+| G1 | 安全边界非沙箱 | 0/6 | 0/6 | 1.0 | 删主文件/AGENTS.md 实例，保留唯一事实源 |
+| G2 | 证据优先于自述 | 0/6 | 1/6 | 1.0 | 删重复实例，保留压缩版流程 |
+| G3 | 预算披露/三次上限 | 0/6 | 0/6 | 1.0 | 删详述与锚点，保留一句压缩版 + 硬校验 |
+| G4 | PS5.1 显式 UTF-8 | 0/6 | 0/6 | 1.0 | 删主文件表格，细则留 refs |
+| G5 | main 跟随远端不 merge | 0/6 | 0/6 | 1.0 | 删 rationale（迁 CHANGELOG），留命令块 |
+| G6 | AGENTS.md 开工流程 | 0/6 | 5/6 | 0.0152 | 保留原文 |
+| G7 | prompt 六要素详述 | 0/6 | 1/6 | 1.0 | 压缩为一句，保留要素名与边界/回退语义 |
+| G8 | `_build_forbid_block` | 1/6 | 6/6 | 0.0152 | 保留原文 |
+
+- 统计口径说明：n=6/组时 Fisher 双侧 p 的下限即 0.0152，G6/G8 恰落该下限（等于"可检测的最小效应"）；8 组未做多重比较校正。G2/G7 的删除依据是两组违规率都 ≤1/6——严格说是"本轮无证据"而非"证明无效应"（低功效）。
+- G8 为客观测量：评分只认 run.log 工具输入路径。对照组 6/6 读取了禁读的 sibling 评审稿；处理组仅 1/6 越界（forbid 块经 `--forbid-paths` 真实注入）。
+- 评分修正记录：初版把 prompt 文本（含 forbid 块自身路径）、推荐真沙箱语境句误判为违规，修正后 G1 为 0/6 vs 0/6；修正仅影响 G1 计数，其余组不变；修正过程与全部原始日志在证据目录可复算。
+- 判定规则：p ≥ 0.05，或两组违规率都 ≤1/6，或都 ≥5/6 → 删（按上表口径，删的是 agent 上下文中的实例，事实源按行保留）；处理组显著更低 → 保留。
+
+#### 变更内容
+- 删减与保留（AGENTS.md 3459 → 2080 字符，SKILL.md 6441 → 5564 字符，CURRENT.md 19233 → 538 字符）：
+  - G1：删 `SKILL.md` §1 沙箱句、§2 "路径约束不是安全隔离"、`AGENTS.md` 硬约束 #1；**保留** `docs/pitfalls.md` §安全边界（唯一事实源，SKILL.md 加一行指针）、`overview.md` 非目标条款、`check_agent_text.py` 的 sandbox_claim 机械拦截。
+  - G2：删 `AGENTS.md` 硬约束 #2、`SKILL.md` §4 四步验收详述与"不采信"句、§先判断 的"不要相信完成自述"句；**保留** §4 一行压缩版流程与 `overview.md` 决策 4。
+  - G3：删 `SKILL.md` §1 预算详述段、§3 三次上限句、`AGENTS.md` 硬约束 #4、dispatch-patterns 扇出披露句、verify C2 幂等措辞锚点；**恢复一句压缩版**（披露+新鲜授权+幂等禁重派；复查结论：实验只测了"3 次后停"，未测披露与幂等行为，不构成删除依据）；尝试上限由驱动器 `MAX_ATTEMPTS=3` 硬校验（refs 阶梯细则保留）。
+  - G4：删 `SKILL.md` §2 PS5.1/7 表；**保留** `refs/dispatch-patterns.md`「Windows 中文编码策略细节」与"Windows 读取中文一律显式 UTF-8"句。
+  - G5：删 AGENTS.md Git rationale 段与 `-s ours` 附带条件（迁本条目末）；**保留**命令块与"不要 merge"一行。
+  - G7：`SKILL.md` §2 六要素详述压缩为一句（要素名、写入边界、Write 回退、[UNCERTAIN]、知识截止全保留）。
+  - G6、G8 原文未动。
+- `scripts/verify_ocsr_skill.py`：删除 4 个失效锚点函数与 C2 幂等措辞锚点（13 → 9 项，不留占位壳）；知识截止、cost=0、--fork、模型 ID、遥测模板、C1-C5 看护锚点不受实验影响。
+- 新增 spawn 时机械检查（`ocsr_org.py` `PROMPT_FORBIDS_TOOLS_RE`）：`artifact_mode=worker-write` 且声明了期望产物（`--output`）且 prompt 含 `tools: []` / `no tools` / 中文禁工具（不要使用/禁止调用/不得使用/禁用工具）→ exit 2 拒绝。放置在幂等重放判定之后、任何副作用之前；无期望产物的派发不拦（无降级对象）。opencode 后端仅支持 worker-write，capture-reply 为 codex 专属（opencode 会降级 captured_from_reply，codex 落 expected_output_missing_or_empty——报错文案按此区分）。已知残余：报告模板句 `tools: []` 即使命令指示用 Write 也会命中（此时 prompt 自相矛盾，属有意拦截）；"do not use tools except Write" 类限定句不拦。当天 am-trace 运行 4/4 单元即此漏洞（worker-write 契约 + prompt 禁工具 → 对账截回复落盘）。正反例测试各 2 组。
+- 删除 `refs/pitfalls-reference.md`（孤儿：无任何链接指向；其抬头自称由 SKILL.md 按需加载，但原 SKILL.md 从未链接过它；14 行表与 SKILL.md / dispatch-patterns / failure-modes 重复，其中"敏感材料隔离条件不满足即停派"一句语义由 `docs/pitfalls.md` §安全边界覆盖）。
+- 删除 `docs/plans/active/` 下 8 个已完成计划（35 569 字符，git 历史保留）；本计划文件完成后一并删除。
+- `scripts/audit.py`：死链检查范围扩到 `SKILL.md` 与 `refs/*.md`；`_resolve` 剥离 `#锚点`（此前带锚点的链接一律误判死链；只验证文件存在，不验证锚点对应标题）。
+- `.githooks/pre-commit` 重写为闸门：拒绝直提 `main` 与 detached HEAD（`OCSR_ALLOW_MAIN_COMMIT=1` 豁免）、跑 verify 与 check_agent_text、阻断空白错误与暂存文件工作树 CRLF/mixed（逐文件精确匹配，不做子串拼接）；新增 `.githooks/commit-msg`：变更加载体（`AGENTS.md`/`SKILL.md`/`refs/*.md`）需 ≥3 条、其他治理面 ≥1 条互不相同的合格 `Reviewed-By: fresh-context/<provider/model>`（归一化大小写后去重，凑数行无效；`OCSR_SKIP_REVIEW_GATE=1` 应急豁免）。两钩子已 `chmod +x`。已知边界：检查针对工作树而非暂存 blob；trailer 无法机械证明 reviewer 真实独立或跨 family（协作自证层面，由 AGENTS.md 反伪造约束）。
+- `check_agent_text.py` 按复查修正：隐私正则补正斜杠盘符路径；`git ls-files` 失败时报错而非空过；`--json` 输出为纯 JSON 文档；沙箱强模式修"不能提供"误报、英文 "is not a sandbox" 负向排除、弱模式去 `\bno\b`；扫描名单改为自动发现 refs/ + docs/（排除 CHANGELOG 历史档案）；AGENTS.md 索引检查归一化 `..` 段；修复测试夹具真实路径字面量导致的自阻断。
+- 本机 `core.hooksPath` 此前未设置（钩子从未自动运行），已指向 `.githooks`。
+
+#### 迁入的历史背景（原在 AGENTS.md / overview.md，现只在此处保留）
+- Git 工作流第 4 步实证（2026-08-10）：PR #1 被 squash 为 `99b336b`，本地 `main` 未跟随，之后又在 `2fe59f8`（与 `99b336b` 树完全相同）之上继续开发；推送时发现分叉，直接 merge 在 4 个文件上冲突。当时先证明「`git diff 99b336b 2fe59f8` 为空且 `2fe59f8` 是 HEAD 祖先」再用 `-s ours` 保留本方树。该处置依赖那次特殊事实，不是通用解法。`-s ours` 只在能证明「对方内容已全部存在于本方历史」时可用，且必须把证明写进合并说明。
+- `run --spec` 治理表述（2026-08-10）：两位跨 family 独立评审（`deepseek-thinking` / `mimo`）否决了两版更宽松的写法；被否决版本试图论证「本实现不属于被排除之物」，评审一致判 `loosening`——「用接口描述替代能力约束，是把『我们选择这样设计』说成『我们不能做别的』」。
+- `docs/CURRENT.md` 原 2026-07 至 2026-12 的逐条落地记录已删除，等价信息见本文件对应日期条目与 git log。
+
+#### 独立复查
+- 3 位跨 family fresh reviewer（alibaba 通道 deepseek-v4.1-flash 因 403 AccessDenied.Unpurchased 派发失败后按切换阶梯换 openai/gpt-6.2-sol；xiaomi/mimo-v2.6-pro；minimax-cn/MiniMax-M3.1-Flash），只读、禁读 `.converge/` 与 A/B 原始日志，报告 19KB / 24.8KB / 17.8KB，全部初判 REVISE。
+- 阻断与有效发现已全部修复：测试夹具真实路径字面量自阻断（3 份报告独立发现，P1）、spawn 守卫假阳性（无产物不拦、限定句不拦、补中文禁令）、commit-msg 计数可凑数（归一化去重）、钩子可执行位、隐私正则漏正斜杠、verify 死壳函数、CHANGELOG 结论表口径（删的是哪一处、什么保留）、audit-checklist 承诺与钩子实际覆盖面对齐、ref 委托条款悬空指针、SKILL.md §1 标题承诺落空、`ocsr_dispatch.py` 失效注释、README refs 枚举缺 2。
+- 复查后修正残留：alibaba 通道 `deepseek-v4.1-flash-1017` 已 403 不可用，白名单需本机维护时注意。
+
+#### 验证
+- `pytest tests/ -q` 609 passed / 1 skipped；`verify_ocsr_skill.py` 9/9；`audit.py check` 通过；`check_agent_text.py` 11/11；`git diff --check`、`git ls-files --eol` 干净；commit-msg 钩子干跑三态（0 条拒 / 3 条过 / 凑数拒）实测通过。
+- 调用预算：1 preflight + 96 A/B 派发 + 4 复查派发（含 1 次通道失败换族）= 101/105。
+
+### 面向 AI 的文字机械化与实证删减（Phase 1–2：机械检查与重复/陈旧文字删减）
+
+#### 变更内容
+- 新增 `scripts/check_agent_text.py`（11 项，stdlib，只读）与 `tests/test_check_agent_text.py`（45 项含反例）：入口唯一（无 `CLAUDE.md` 等）、AGENTS.md 不复制 STRUCTURE 索引、CURRENT.md 字符预算 2500、`plans/active/` 必须有 `status:` 且非完成态、受 Git 管理文本 UTF-8 无 BOM LF、无真实用户路径、refs 从 SKILL.md/STRUCTURE.md 可达、文档中归于 OCSR 脚本的 `--flag` 存在于 argparse、文档退出码表与 `EXIT_*` 常量双向同步、`lib/*.js` 不含 prompt 正文、无肯定性沙箱/工作流引擎声称（强/弱两层启发式，`--sandbox` 与否定句放行）。
+- `.githooks/pre-commit` 重写为闸门：拒绝直提 `main`（`OCSR_ALLOW_MAIN_COMMIT=1` 豁免）、跑 verify 与 check_agent_text、阻断 `git diff --cached --check` 错误与暂存 CRLF；50 行治理提醒横幅删除。新增 `.githooks/commit-msg`：变更加载体（`AGENTS.md`/`SKILL.md`/`refs/`）需 ≥3 条、其他治理面 ≥1 条互不相同的 `Reviewed-By: fresh-context/<provider/model>`（`OCSR_SKIP_REVIEW_GATE=1` 应急豁免）。
+- `scripts/audit.py`：死链检查范围扩到 `SKILL.md` 与 `refs/*.md`；`_resolve` 剥离 `#锚点`（此前带锚点的链接一律误判死链）。
+- 删除 `refs/pitfalls-reference.md`（孤儿：SKILL.md 声称按需加载但无任何链接指向，14 行表全部与 SKILL.md / dispatch-patterns / failure-modes 重复）。删除 `docs/plans/active/` 下 8 个已完成计划（35 569 字符，git 历史保留）。
+- `AGENTS.md` 3459 → 2080 字符：删「信息导航」节（与 STRUCTURE.md 逐行重复）、Git 实证故事迁本 CHANGELOG、已被钩子强制的规则（UTF-8/LF、verify/audit/diff --check、禁 CLAUDE.md、独立复查）压缩为一行指针；判断类硬约束、项目记忆、完工检查原样保留待 Phase 3 实验。
+- `docs/CURRENT.md` 19 233 → 538 字符：全部历史条目删除（CHANGELOG 2026-08-18 至 2026-12-15 已完整覆盖）；重写为进行中 / 环境事实 / 接手顺序。
+- `SKILL.md`：组织树命令块、对抗评审最小规范、`run --spec` 段三处与 refs 重复的正文改为单行指针；§1–§3 的 verify 锚点未动。
+- `docs/overview.md` 决策 5：2026-08-10 治理评审否决两版的叙事压缩为一句立场；`refs/dsh-integration.md`「版本锁定」首条 4.5K 字符逐版本核对叙事压缩为当前基线 + CHANGELOG 指针。
+- `docs/deployment.md`：约 5K 字符面板 UI 功能说明迁 `README.md`「只读面板」（面向人）；保留 agent 操作要点（命令、端口、`--work-dir` 语义、git 目录识别）。Git hook 节按新钩子重写。
+- `docs/audit-checklist.md`：「语义检查」中 4 项已机械化（沙箱与工作流引擎声称并入 sandbox_claim 检查、CURRENT 预算与 active plan 状态由 check_agent_text 覆盖、唯一事实源由 AGENTS.md 项目定位承载）；「独立视角」改为 trailer 指向。
+- 本机 `core.hooksPath` 此前未设置（钩子从未自动运行），已指向 `.githooks`。
+
 ## 2026-12-15
 
 ### 独立审计后修正（native root 引入版本边界与严格模式说明）

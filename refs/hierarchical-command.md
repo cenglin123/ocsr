@@ -104,14 +104,14 @@ python scripts/ocsr_dispatch.py monitor --process-name opencode.exe --watch-dir 
   1. 失败指纹判定：若两轮同模型失败且错误不同 → **brief 缺陷**（任务卡残差不充分）；若错误相同 → **模型能力不足**
   2. 修订 brief：补充缺失路径/禁用清单/术语表后重派
 - **终止**：
-  - 区分两个层面：**每 worker 3 次总尝试（[默认派发闭环的硬停止条件](../SKILL.md)）** vs **orchestrator 级别整体预算（如 converge 的 budget_gate）**
+  - 区分两个层面：**每 worker 尝试上限（驱动器 `MAX_ATTEMPTS` 硬校验）** vs **orchestrator 级别整体预算（如 converge 的 budget_gate）**
   - 达到上限 / 预算耗尽 / 方向性设计需用户拍板 → 终止并上报
 
 ### 验收环
 
 orchestrator 各 Phase 完成后、向 planner 汇报前，必须派**非 executor 族** acceptance-reviewer（按 `opencode models --verbose` 的 family 字段，acceptance-reviewer 与当次执行 executor 不同 family 即可），任务是执行确定性验收命令（pytest / CLI / 真实数据源），不是读报告写意见：
 
-- 修复循环由 orchestrator 管理（converge 原生 inner loop 语义）；反复失败直至重试上限、或 verdict=需重新设计时，才升级 planner 介入。acceptance-reviewer 自身按 [默认派发闭环](../SKILL.md)计为独立 worker（3 次总尝试）；"反复失败"指 orchestrator 管理的修复循环轮次耗尽，不是 reviewer 单次失败
+- 修复循环由 orchestrator 管理（converge 原生 inner loop 语义）；反复失败直至重试上限、或 verdict=需重新设计时，才升级 planner 介入。acceptance-reviewer 自身按 [默认派发闭环](../SKILL.md)计为独立 worker（受驱动器尝试上限约束）；"反复失败"指 orchestrator 管理的修复循环轮次耗尽，不是 reviewer 单次失败
 - planner 终验 = 证据链核验：复跑核心测试 + 审查 verdict 链 + 机械校验（如 verify-ownership） + 抽查关键产物内容一致性，不是全量复审。verify-ownership 是验收环中「机械校验」的具体工具实例（归属三查），acceptance-reviewer 可直接调用
 
 **设计规则——机制兜底优先**：能用防呆机制机械兜底的问题（退出码、schema、归属校验）由机制兜底，让模型精力聚焦执行；机制兜不住的（幻觉、语义偏差）由独立审计（非族 reviewer）兜底。

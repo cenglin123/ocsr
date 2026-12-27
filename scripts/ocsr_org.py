@@ -1124,6 +1124,21 @@ def cmd_init(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# Prompt/artifact contract guard: worker-write mode expects the worker to Write
+# the expected output file; a prompt that forbids tool use would land every such
+# unit in WARN:captured_from_reply (opencode; codex would end
+# expected_output_missing_or_empty) — 2026-12-28 am-trace run: 4/4 units.
+# Fires only when the unit declares expected outputs (--output) and is checked
+# after the idempotent-replay lookup, before any side effect. Known limits
+# (documented, accepted): reporting-template sentences like "report tools: []"
+# with explicit Write instructions still match; fix the prompt if flagged.
+PROMPT_FORBIDS_TOOLS_RE = re.compile(
+    r"tools:\s*\[\s*\]"
+    r"|\bno tools\b"
+    r"|不要使用(?:任何)?工具|禁止(?:使用|调用)(?:任何)?工具|不得(?:调用|使用)(?:任何)?工具|禁用(?:所有)?工具",
+    re.IGNORECASE)
+
+
 def cmd_spawn(args: argparse.Namespace) -> int:
     _check_converge_prohibited(getattr(args, "converge_ledger", None))
     if getattr(args, "resume_from", None):
@@ -1260,6 +1275,22 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             }
             _emit(payload, as_json=args.json, text=f"unit_id={existing_uid} (replayed) status={payload['status']}")
             return EXIT_OK
+
+        # prompt/artifact contract guard — after replay lookup, before any side
+        # effect; only meaningful when the unit expects output files.
+        if (exec_cfg.artifact_mode == _backends.ARTIFACT_MODE_WORKER_WRITE
+                and args.output
+                and PROMPT_FORBIDS_TOOLS_RE.search(prompt_body)):
+            raise OrgError(
+                "prompt forbids tool use (`tools: []` / 'No tools' / 中文禁工具) but artifact_mode is "
+                f"'{_backends.ARTIFACT_MODE_WORKER_WRITE}', which expects the worker to Write the expected "
+                "output file — on opencode the unit would degrade to captured_from_reply (evidence "
+                "class: model reply, not worker-written file); on codex it would end "
+                "expected_output_missing_or_empty. Fix the prompt: drop the no-tools clause and "
+                "instruct the worker to Write the output path. (On codex you may instead pass "
+                "--artifact-mode capture-reply.)",
+                EXIT_CONTRACT_ERROR,
+            )
 
         proj = _compute_run_projection(run_dir)
         if parent_id not in proj["units"]:

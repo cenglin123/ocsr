@@ -106,22 +106,6 @@ def check_knowledge_cutoff(text):
     return ok
 
 
-def check_retry_limit(text):
-    """Max total attempts (3) and budget expansion rules must be present."""
-    ok = True
-    if "3 次总尝试" in text or "3次总尝试" in text:
-        print("PASS: max total attempts (3) present")
-    else:
-        print("FAIL: max total attempts (3) not found")
-        ok = False
-    if "未经新鲜授权" in text and "不突破" in text:
-        print("PASS: budget expansion authorization rule present")
-    else:
-        print("FAIL: budget expansion authorization rule missing")
-        ok = False
-    return ok
-
-
 def check_cost_zero_heuristic(text):
     """cost=0 must be marked as heuristic, not weak-model equivalence."""
     ok = True
@@ -141,54 +125,6 @@ def check_cost_zero_heuristic(text):
         print("PASS: no legacy 'free/weak model' equivalence for cost=0")
     else:
         print("FAIL: legacy 'free/weak model' language still present for cost=0")
-        ok = False
-    return ok
-
-
-def check_security_boundary(text):
-    """best-effort security boundary must mention what it can and cannot prevent."""
-    ok = True
-    if "best-effort" in text and ("安全隔离" in text or "不构成安全" in text):
-        print("PASS: best-effort security boundary language present")
-    else:
-        print("FAIL: best-effort security boundary language missing")
-        ok = False
-    # Must mention what it cannot prevent
-    if "不能阻止" in text or "不能构成" in text or "不构成安全隔离" in text:
-        print("PASS: security limitation (what it cannot prevent) stated")
-    else:
-        print("FAIL: security limitation not stated")
-        ok = False
-    return ok
-
-
-def check_write_fallback(text):
-    """Write tool fallback language must exist (not hard Write requirement)."""
-    ok = True
-    if "优先使用 Write" in text or "若无 Write 工具" in text or "回退到" in text:
-        print("PASS: Write fallback language present")
-    else:
-        print("FAIL: Write fallback language missing")
-        ok = False
-    # Should still require real file evidence
-    if "未实际写入文件" in text or "未实际调用 Write" in text:
-        print("PASS: real file evidence still required")
-    else:
-        print("FAIL: real file evidence requirement missing")
-        ok = False
-    return ok
-
-
-def check_ps_version_table(text):
-    """PowerShell 5.1/7 difference table must exist."""
-    ok = True
-    has_51 = "PowerShell 5.1" in text or "PS5.1" in text
-    has_7 = "PowerShell 7" in text or "PS7" in text
-    has_utf16le = "UTF-16LE" in text
-    if has_51 and has_7 and has_utf16le:
-        print("PASS: PS5.1/7 encoding difference table present")
-    else:
-        print("FAIL: PS5.1/7 encoding difference table missing or incomplete")
         ok = False
     return ok
 
@@ -238,12 +174,6 @@ def check_dispatch_hardening(text):
         print("PASS: C2 silent-stall failure mode + watchdog threshold (30min / 90min total)")
     else:
         print("FAIL: C2 watchdog / silent-stall not found")
-        ok = False
-    # idempotency no-auto-retry clause verbatim preserved (plan §五 acceptance #4)
-    if "禁止自动重派" in text and "幂等性" in text:
-        print("PASS: idempotency no-auto-retry clause preserved")
-    else:
-        print("FAIL: idempotency no-auto-retry clause missing")
         ok = False
     # §七 pitfall-table two new rows (C2)
     if "harness 前台超时 < 单轮耗时" in text and "模型端静默停滞" in text:
@@ -359,11 +289,7 @@ def main():
     results.append(("Encoding/BOM/CRLF", check_encoding(raw)))
     results.append(("Frontmatter", check_frontmatter(text)))
     results.append(("Knowledge cutoff", check_knowledge_cutoff(text)))
-    results.append(("Retry limit + budget", check_retry_limit(text)))
     results.append(("cost=0 heuristic", check_cost_zero_heuristic(text)))
-    results.append(("Security boundary", check_security_boundary(text)))
-    results.append(("Write fallback", check_write_fallback(text)))
-    results.append(("PS5.1/7 table", check_ps_version_table(text)))
     results.append(("--fork precondition", check_fork_precondition(text)))
     results.append(("Model ID rule", check_model_id_rule(text)))
     results.append(("Telemetry field sync", check_telemetry_fields()))

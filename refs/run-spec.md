@@ -67,8 +67,9 @@ steps:                     # 非空；**第一个步骤是入口**
 > 因此**不得声称运行器「不执行任意用户代码」**：那是一句事实性虚假声称。
 > 准确的表述是：运行器**不提供** inline eval/exec 式的步进内代码解释语法，
 > hook 的 argv 由 spec 显式声明、可审计；但**它不是安全沙箱，也不宣称是**——
-> 与主文件的“非安全沙箱”边界同源。
+> 与“非安全沙箱”边界同源（唯一事实源见 [`docs/overview.md`](../docs/overview.md)「非目标」与 [`docs/pitfalls.md`](../docs/pitfalls.md)「安全边界」）。
 > **spec 及其调用的命令必须当作可信输入对待**；不可信 spec 等同于不可信代码。
+> （非沙箱边界的唯一事实源在 [`docs/overview.md`](../docs/overview.md)「非目标」与 [`docs/pitfalls.md`](../docs/pitfalls.md)「安全边界」。）
 
 #### `dispatch` — 派发 OCSR worker
 
@@ -178,7 +179,7 @@ prompt 存在性与输出目录——不以「已经 `--validate` 过」为由�
 
 - `hook` → 进程的 **stdout + stderr**（外部命令的自然产出）
 - `dispatch` → **产物文件的内容**（子代理的报告写在文件里，不靠 stdout 回传，
-  这正是主文件“回收并验收”的“不采信自我报告、只信文件系统证据”的直接体现）
+  这正是“不采信自我报告、只信文件系统证据”原则的直接体现——见 [`docs/overview.md`](../docs/overview.md) 核心设计决策 4）
 - `assert` → 只能用 `exitcode`
 
 仅当 `extract` 已成功产出 `route_on` 的值、但该值未命中任何具名 route 时，`route` 才会使用**必填**的 `"*"` 兜底；兜底目标**必须**是 `pause` 步骤。此种未预期取值是**判断分歧**，应以 exit 10 fail-open 交回 agent，而不是让运行器猜。
