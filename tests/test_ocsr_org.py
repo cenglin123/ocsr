@@ -711,3 +711,59 @@ def test_unit_exit_zero_no_output_captures_final_reply(org_env):
     assert result["status"] == "succeeded"
     assert "WARN:captured_from_reply" in result["warnings"]
 
+
+# ─── spawn-time prompt/artifact contract guard ────────────────────────────────
+
+def test_worker_write_prompt_forbidding_tools_rejected_at_spawn(org_env):
+    """worker-write + 期望产物 + prompt 禁工具 → exit 2（先于任何副作用）。"""
+    rr = str(org_env["runs_root"])
+    rc, _ = _run_cli(["init", "guard test", "--budget", "5", "--run-root", rr, "--json"])
+    assert rc == 0
+    rc, data = _run_cli([
+        "spawn", "worker", "-m", "alibaba-token-plan-cn/deepseek-v4.1-flash-1017",
+        "-p", "Classify events. Report reads: [], tools: [] at the end.",
+        "--output", "C:/w/deliverable.md",
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 2
+    assert "captured_from_reply" in data.get("error", "")
+
+    rc, data = _run_cli([
+        "spawn", "worker", "-m", "alibaba-token-plan-cn/deepseek-v4.1-flash-1017",
+        "-p", "完成该任务。禁止调用任何工具。",
+        "--output", "C:/w/deliverable.md",
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 2
+
+
+def test_worker_write_normal_prompt_and_codex_capture_reply_still_allowed(org_env):
+    """Negative cases: 无期望产物不拦；有产物但 prompt 允许 Write 不拦；
+    codex reviewer（强制 capture-reply）的报告模板 tools: [] 不拦。"""
+    rr = str(org_env["runs_root"])
+    rc, _ = _run_cli(["init", "guard negative", "--budget", "5", "--run-root", rr, "--json"])
+    assert rc == 0
+    # 无 --output：没有可退化的产物契约，不拦（gpt 复查指出的假阳性场景）
+    rc, worker = _run_cli([
+        "spawn", "worker", "-m", "alibaba-token-plan-cn/deepseek-v4.1-flash-1017",
+        "-p", "Report reads: [], tools: [] at the end.",
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 0
+    # 有 --output，prompt 允许（且仅允许）Write：不拦
+    rc, worker2 = _run_cli([
+        "spawn", "worker", "-m", "alibaba-token-plan-cn/deepseek-v4.1-flash-1017",
+        "-p", "Do not use tools except Write to create report.md. Write the deliverable to the given path.",
+        "--output", "C:/w/deliverable2.md",
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 0
+    # codex reviewer 强制 capture-reply：tools: [] 模板合法
+    rc, cap = _run_cli([
+        "spawn", "reviewer", "-m", "gpt-6.2-astra",
+        "-p", "Answer inline; report tools: [] and reads: [].",
+        "--run-root", rr, "--json",
+    ])
+    assert rc == 0
+    spec = json.loads((Path(cap["unit_dir"]) / "spec.json").read_text(encoding="utf-8"))
+    assert spec["artifact_mode"] == "capture-reply"

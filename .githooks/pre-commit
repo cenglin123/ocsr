@@ -1,120 +1,57 @@
 #!/bin/bash
-# Pre-commit hook — generic scaffold. Fill in lint/format commands for your stack.
-# Install: cp this to .githooks/pre-commit && chmod +x .githooks/pre-commit && git config core.hooksPath .githooks
+# Pre-commit gate for the ocsr repository.
+# Install: git config core.hooksPath .githooks
+#
+# Each rule below replaces a prose rule that used to live in AGENTS.md:
+#   G1  no commits directly on main                          (AGENTS.md §Git 工作流)
+#   G2  verify_ocsr_skill.py + check_agent_text.py must pass (AGENTS.md §修改与验证)
+#   G3  no whitespace errors / CRLF in staged text           (AGENTS.md §修改与验证, §硬约束)
+# Reviewed-By trailer gate lives in commit-msg (the message does not exist yet at this point).
 set -e
 
-echo "=== Pre-commit ==="
-
-# Example: lint only staged files
-# STAGED=()
-# while IFS= read -r file; do
-#     [ -n "$file" ] && STAGED+=("$file")
-# done < <(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(py|js|ts)$' || true)
-# if [ ${#STAGED[@]} -gt 0 ]; then
-#     your-linter "${STAGED[@]}"
-# fi
-
-# Detect python for the OCSR regression check below.
 PYTHON_CMD=""
-if command -v python >/dev/null 2>&1; then
-    PYTHON_CMD="python"
-elif command -v python3 >/dev/null 2>&1; then
-    PYTHON_CMD="python3"
-fi
+if command -v python >/dev/null 2>&1; then PYTHON_CMD=python
+elif command -v python3 >/dev/null 2>&1; then PYTHON_CMD=python3
+else echo "[pre-commit] FAIL — python is required" >&2; exit 1; fi
 
-check_memory_structure() {
-    # Only check if memory directory exists (medium+ projects)
-    [ -d ".agent/memory" ] || return 0
-
-    if [ ! -f ".agent/memory/MEMORY.md" ]; then
-        echo "[pre-commit] FAIL — .agent/memory/ exists but MEMORY.md is missing" >&2
-        return 1
-    fi
-
-    if [ ! -s ".agent/memory/MEMORY.md" ]; then
-        echo "[pre-commit] FAIL — .agent/memory/MEMORY.md is empty" >&2
-        return 1
-    fi
-
-    if ! grep -q ".agent/memory/MEMORY.md" AGENTS.md 2>/dev/null; then
-        echo "[pre-commit] WARN — AGENTS.md missing pointer to .agent/memory/MEMORY.md" >&2
-    fi
-
-    return 0
-}
-
-check_governance_changes() {
-    # Detect staged changes to governance documents (AGENTS.md, hooks, scripts, memory)
-    # WARN only — does not block commit. This is a reminder, not a gate.
-    STAGED_FILES=$(git diff --cached --name-only)
-    GOV_PATTERNS="^AGENTS\.md$|^docs/STRUCTURE\.md$|^scripts/|^.githooks/|^.agent/memory/|^docs/audit-checklist\.md$"
-
-    GOV_FILES=""
-    while IFS= read -r path; do
-        if echo "$path" | grep -qE "$GOV_PATTERNS"; then
-            GOV_FILES="$GOV_FILES  - $path"$'\n'
-        fi
-    done <<< "$STAGED_FILES"
-
-    if [ -n "$GOV_FILES" ]; then
-        # Detect whether converge is available on this device
-        CONVERGE_AVAILABLE=0
-        if [ -d "$HOME/.claude/skills/converge" ] || [ -d "$HOME/.agents/skills/converge" ]; then
-            CONVERGE_AVAILABLE=1
-        elif [ -d ".converge" ]; then
-            CONVERGE_AVAILABLE=1
-        elif command -v converge >/dev/null 2>&1; then
-            CONVERGE_AVAILABLE=1
-        fi
-
-        echo ""
-        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo "📋 检测到治理文档变更"
-        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo ""
-        echo "以下治理文档（AGENTS.md / hooks / scripts / 记忆索引等）已变更："
-        echo "$GOV_FILES"
-
-        if [ "$CONVERGE_AVAILABLE" -eq 1 ]; then
-            echo ""
-            echo "建议走 converge 流程进行独立审查："
-            echo "  准则段改动（行为规则/禁止事项）→ ultraverge（≥3 Reviewer）"
-            echo "  其他治理文档修改（导航/说明）→ 标准 converge"
-        else
-            echo ""
-            echo "当前环境未检测到 converge 工具。降级方案："
-            echo "  在提交前，至少启动一个独立上下文的子 agent，"
-            echo "  让它全面审计本次修改——检查规则一致性、边界条件、遗漏项。"
-            echo "  不要依赖执行者自检。"
-        fi
-        echo ""
-        echo "本次提交不会因此被拒绝。"
-        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo ""
-    fi
-    return 0
-}
-
-if ! check_memory_structure; then
-    echo ""
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo ".agent/memory/ 目录结构不完整。"
-    echo ""
-    echo "这可能是因为："
-    echo "  1. .agent/memory/ 目录存在但 MEMORY.md 缺失或为空"
-    echo "  2. 记忆文件被误删"
-    echo ""
-    echo "修复：重新创建 .agent/memory/MEMORY.md 或从模板恢复。"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+# ---- G1: never commit straight to main (or detached HEAD) ------------------
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)"
+if { [ "$BRANCH" = "main" ] || [ "$BRANCH" = "HEAD" ]; } && [ -z "$OCSR_ALLOW_MAIN_COMMIT" ]; then
+    echo "[pre-commit] FAIL — 直接向 main（或 detached HEAD）提交被拒绝。切分支：git checkout -b agent/<主题> origin/main" >&2
     exit 1
 fi
 
-if [ -z "$PYTHON_CMD" ]; then
-    echo "[pre-commit] FAIL — OCSR regression check requires python or python3" >&2
+# ---- G2: mechanical checks -------------------------------------------------
+if ! "$PYTHON_CMD" scripts/verify_ocsr_skill.py >/dev/null; then
+    echo "[pre-commit] FAIL — verify_ocsr_skill.py" >&2
+    "$PYTHON_CMD" scripts/verify_ocsr_skill.py >&2 || true
     exit 1
 fi
-"$PYTHON_CMD" scripts/verify_ocsr_skill.py
+if ! "$PYTHON_CMD" scripts/check_agent_text.py >/dev/null; then
+    echo "[pre-commit] FAIL — check_agent_text.py" >&2
+    "$PYTHON_CMD" scripts/check_agent_text.py >&2 || true
+    exit 1
+fi
 
-check_governance_changes
+# ---- G3: whitespace / CRLF on staged text ---------------------------------
+# Note: these checks run against the WORKING TREE, not the staged blob. A
+# staged-but-dirty-then-fixed file can therefore slip through; full staged-
+# content checking needs a stash --keep-index dance, deliberately not done here.
+if ! git diff --cached --check >/dev/null 2>&1; then
+    echo "[pre-commit] FAIL — git diff --cached --check 报告空白错误：" >&2
+    git diff --cached --check >&2 || true
+    exit 1
+fi
+STAGED_CRLF=""
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    line="$(git ls-files --eol -- "$f" 2>/dev/null | grep -E 'w/(crlf|mixed)' || true)"
+    [ -n "$line" ] && STAGED_CRLF="$STAGED_CRLF$line"$'\n'
+done < <(git diff --cached --name-only --diff-filter=ACM)
+if [ -n "$STAGED_CRLF" ]; then
+    echo "[pre-commit] FAIL — 暂存文件工作树含 CRLF/mixed（仓库要求 LF）：" >&2
+    echo "$STAGED_CRLF" >&2
+    exit 1
+fi
 
-echo "=== OK ==="
+echo "[pre-commit] OK"

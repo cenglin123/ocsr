@@ -34,23 +34,26 @@ def _strip_noise(text: str) -> str:
     text = HTML_COMMENT_RE.sub("", text)
     return text
 
-# Root-level instruction files always checked.
+# Root-level instruction files always checked. SKILL.md and refs/ are AI-facing
+# documents with many cross-links; they get the same dead-link treatment.
 _ROOT_DOC_FILES = [
     "AGENTS.md",
+    "SKILL.md",
     "docs/STRUCTURE.md",
 ]
 
-# Dynamic discovery: all .md files under docs/ (excluding plans/ and __pycache__).
+# Dynamic discovery: all .md files under docs/ (excluding plans/ and __pycache__) and refs/.
 def _discover_doc_files() -> list[str]:
     """Discover all markdown files to check for dead links."""
     files = list(_ROOT_DOC_FILES)
-    docs_dir = ROOT / "docs"
-    if docs_dir.is_dir():
-        for f in sorted(docs_dir.rglob("*.md")):
-            rel = str(f.relative_to(ROOT)).replace("\\", "/")
-            if rel.startswith("docs/plans/"):
-                continue
-            files.append(rel)
+    for base in ("docs", "refs"):
+        base_dir = ROOT / base
+        if base_dir.is_dir():
+            for f in sorted(base_dir.rglob("*.md")):
+                rel = str(f.relative_to(ROOT)).replace("\\", "/")
+                if rel.startswith("docs/plans/"):
+                    continue
+                files.append(rel)
     return files
 
 MANIFEST_GLOBS = [
@@ -138,7 +141,11 @@ def _resolve(target: str, source_dir: Path) -> Path:
 
     Per CommonMark spec, all paths are relative to the containing file except
     those starting with '/'. Absolute paths (/) are resolved against ROOT.
+    Fragment anchors (#section) are not part of the file path.
     """
+    target = target.split("#", 1)[0]
+    if not target:
+        return source_dir
     if target.startswith("/"):
         return (ROOT / target.lstrip("/")).resolve()
     return (source_dir / target).resolve()

@@ -61,7 +61,7 @@ if sys.platform == "win32":
 DEFAULT_STAGGER = 5       # 秒，多 worker 错峰间隔
 DEFAULT_TIMEOUT = 30      # 分钟，单个 worker 看门狗阈值
 DEFAULT_MAX_RENEWALS = 2  # 检查期限后的有限续期次数；总期限仍不可变（默认 30×3=90 分钟）
-MAX_ATTEMPTS = 3          # 与 SKILL.md 的每 worker 失败重试总尝试上限一致
+MAX_ATTEMPTS = 3          # 每 worker 失败重试总尝试上限（本常量即权威；refs/dispatch-patterns.md「失败切换阶梯」为操作细则）
 MAX_REWORKS = 3           # 返工接续轮数上限（与失败重试分开计数）
 DISPATCH_LOG = Path.home() / ".ocsr" / "dispatch-log.jsonl"
 DISPATCH_ROOTS_REGISTRY = Path.home() / ".ocsr" / "dispatch-roots.json"  # 派发根登记（驱动器写、面板只读）

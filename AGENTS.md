@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-OCSR（OpenCode Subagents Run）是以 headless `opencode run` 驱动异构、廉价或 fresh-context 子代理的治理型 skill。`SKILL.md` 是运行规则的唯一事实源；`scripts/verify_ocsr_skill.py` 为关键防护提供离线回归验证。
+OCSR（OpenCode Subagents Run）是以 headless `opencode run` 驱动异构、廉价或 fresh-context 子代理的治理型 skill。`SKILL.md` 是运行规则的唯一事实源；`scripts/verify_ocsr_skill.py` 与 `scripts/check_agent_text.py` 提供离线机械检查。
 
 ## 开始工作
 
@@ -13,79 +13,36 @@ OCSR（OpenCode Subagents Run）是以 headless `opencode run` 驱动异构、�
 
 ## 硬约束
 
-- 不得把 `--dir`、prompt 禁令或路径审计描述成安全沙箱。
-- 不得信任子代理的完成声明；以文件存在性、大小和抽样内容为验收证据。
 - OCSR 调用若属于 converge 流程，调用次数、角色和证据必须与 converge 预算门及 ledger 对齐，不维护旁路计数。
-- 不得静默扩大模型调用预算；派发前披露调用上限和模型，失败重派遵守 `SKILL.md` 的硬停止条件。
 - 不得手工伪造 reviewer、receipt、manifest 或归档成功状态。
 - 不得覆盖或删除 `.converge/` 证据；归档失败必须保留 active/staging 现场并记录真实错误。
-- 文本文件统一 UTF-8 无 BOM、LF；不要把终端乱码直接判定为文件损坏。
-- dsh 适配层只做映射/包装：不得复制 OCSR 核心语义或技能正文（SKILL.md + scripts/ocsr_dispatch.py 仍是唯一事实源）。
+- 终端乱码不等于文件损坏：先按 UTF-8 显式重读再判断。编码、行尾、入口唯一性、索引不重复等由 `scripts/check_agent_text.py` 与 pre-commit 钩子强制。
+- dsh 适配层只做映射/包装：不得复制 OCSR 核心语义或技能正文。
 
 ## 修改与验证
 
-- `AGENTS.md` 是唯一 Agent 入口；不创建 `CLAUDE.md` / `GEMINI.md` 等按宿主命名的同步副本。
-- 修改 OCSR 行为规则后运行：`python scripts/verify_ocsr_skill.py`。
-- 修改文档体系后运行：`python scripts/audit.py check`。
-- 治理规则变更需要独立视角复查；新增、删除或重定义准则段时，按 converge 的治理文档规则选择审查强度。
-- 提交前检查 `git diff --check` 和 `git ls-files --eol | Select-String "w/crlf"`。
+- `AGENTS.md` 是唯一 Agent 入口。
+- 治理规则变更需要独立视角复查：`AGENTS.md` / `SKILL.md` / `refs/` 变更需 ≥3 位跨 family fresh reviewer，其他治理面 ≥1 位；commit message 以 `Reviewed-By: fresh-context/<provider/model>` 记录，`commit-msg` 钩子按此拦截。
 
 ## Git 工作流（统一走 PR squash）
 
-**不直接向 `main` 提交或推送。** 一律：特性分支 → 推分支 → GitHub 上开 PR → **squash 合并**。
+**不直接向 `main` 提交或推送**（pre-commit 拒绝）。特性分支 → 推分支 → GitHub 开 PR → **squash 合并**；合并后让本地 main 跟随远端（不要 merge）：
 
-1. 开工前从最新 `main` 切分支：`git fetch origin && git checkout -b agent/<主题> origin/main`
-2. 在分支上提交；推送：`git push -u origin agent/<主题>`
-3. GitHub 上开 PR，用 **Squash and merge** 合入 `main`
-4. **合并后本地 `main` 必须跟随远端，不要 merge**：
-   ```
-   git checkout main && git fetch origin && git reset --hard origin/main
-   git branch -d agent/<主题> && git push origin --delete agent/<主题>
-   ```
-
-**第 4 步是这条约定的关键。** squash 合并会把整条分支压成一个**新提交**，
-它与本地那些原始提交内容相同、提交对象不同。若本地 `main` 去 merge 而不是跟随远端，
-两条历史就带着同一份内容分叉——三方合并会在同一片区域产生大量假冲突。
-
-> 实证（2026-08-10）：PR #1 被 squash 为 `99b336b`，本地 `main` 未跟随，
-> 之后本地又在 `2fe59f8`（与 `99b336b` 树完全相同）之上继续开发。
-> 推送时发现分叉，直接 merge 在 4 个文件上冲突。
-> 当时的处置是先证明「`git diff 99b336b 2fe59f8` 为空且 `2fe59f8` 是 HEAD 祖先」
-> ——即远端内容已全在本地历史中——再用 `-s ours` 保留本方树。
-> **该处置依赖于那次的特殊事实，不是通用解法**；按上面第 4 步做就不会走到这一步。
-
-`-s ours` 只在能证明「对方内容已全部存在于本方历史」时才可用，且必须把证明写进合并说明。
-证明不了就不要用——它会丢弃对方的改动。
+```
+git fetch origin && git checkout -b agent/<主题> origin/main
+git push -u origin agent/<主题>
+# PR Squash and merge 后：
+git checkout main && git fetch origin && git reset --hard origin/main
+git branch -d agent/<主题> && git push origin --delete agent/<主题>
+```
 
 ## 文档维护原则
 
 - 只记录从代码和 Git 历史中无法直接读出的约束、原因、环境陷阱与当前状态。
-- 同一事实只保留一个事实源；索引文档只导航，不复制正文。
-- 新建文档前先判断能否归入现有文档；无独立长期职责的内容应合并。
-- 过时文档应删除或更新，迁移历史交给 Git，不能保留“仅供历史追溯”的考古副本。
+- 同一事实只保留一个事实源；索引只在 `docs/STRUCTURE.md`，其他文档用链接指向。
+- 新建文档前先判断能否归入现有文档；过时文档删除，历史交给 Git 与 CHANGELOG，不留考古副本。
 - 如无必要，勿增实体；优先采用可机械验证、可随项目演进的通用机制。
-
-### docs/ 文件的治理规则
-
-- 存在条件：文件必须承载稳定且独立的长期职责。
-- 合并条件：内容短小、与现有文档同一读者或同一生命周期时合并。
-- 创建原则：先在 [docs/STRUCTURE.md](docs/STRUCTURE.md) 登记定位与读取时机。
-- 删除原则：确认入口、链接和当前计划同步更新后删除。
-- 自免声明：本规则不要求为每次小改动创建新文档；轻量状态写入 `docs/CURRENT.md` 即可。
-
-## 信息导航
-
-- 文档总索引：[docs/STRUCTURE.md](docs/STRUCTURE.md)
-- 当前状态与会话交接：[docs/CURRENT.md](docs/CURRENT.md)
-- 系统主线与设计边界：[docs/overview.md](docs/overview.md)
-- 本地运行与验证：[docs/deployment.md](docs/deployment.md)
-- 环境和治理陷阱：[docs/pitfalls.md](docs/pitfalls.md)
-- 文档一致性审计：[docs/audit-checklist.md](docs/audit-checklist.md)
-- 开发沿革（脱敏摘要）：[DEVELOPMENT.md](DEVELOPMENT.md)
-- 变更记录：[docs/CHANGELOG.md](docs/CHANGELOG.md)
-- 执行计划：docs/plans/（按需创建）
-
-省略声明：本项目无网络 API 和服务部署流程，因此不维护 `docs/api.md`；`deployment.md` 仅记录本地依赖、调用与验证方式。
+- docs/ 文件必须承载稳定且独立的长期职责，创建前先在 STRUCTURE.md 登记；轻量状态写入 `docs/CURRENT.md`（受字符预算约束，历史进 CHANGELOG）。
 
 ## 项目记忆
 

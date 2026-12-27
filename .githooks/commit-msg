@@ -1,0 +1,39 @@
+#!/bin/bash
+# commit-msg gate: governance changes carry independent-review trailers.
+# Install: git config core.hooksPath .githooks
+#
+# Replaces the former non-blocking "检测到治理文档变更" banner in pre-commit
+# and the prose rule "治理规则变更需要独立视角复查" (AGENTS.md §修改与验证).
+#   准则载体  AGENTS.md / SKILL.md / refs/*.md                        → ≥3 Reviewed-By
+#   其他治理面 docs/{overview,pitfalls,STRUCTURE,audit-checklist,deployment}.md,
+#             scripts/, .githooks/                                      → ≥1 Reviewed-By
+# Emergency bypass: OCSR_SKIP_REVIEW_GATE=1.
+MSG_FILE="$1"
+[ -f "$MSG_FILE" ] || exit 0
+
+if [ -z "$(git diff --cached --name-only 2>/dev/null)" ]; then
+    exit 0   # e.g. amend with no staged changes, or merge commit — nothing to gate here
+fi
+
+GOV_CORE_RE='^(AGENTS\.md|SKILL\.md|refs/[^/]+\.md)$'
+GOV_SOFT_RE='^(docs/(overview|pitfalls|STRUCTURE|audit-checklist|deployment)\.md|scripts/|\.githooks/)'
+STAGED="$(git diff --cached --name-only)"
+NEED=0
+if echo "$STAGED" | grep -qE "$GOV_CORE_RE"; then NEED=3
+elif echo "$STAGED" | grep -qE "$GOV_SOFT_RE"; then NEED=1
+fi
+[ "$NEED" -gt 0 ] || exit 0
+[ -z "$OCSR_SKIP_REVIEW_GATE" ] || { echo "[commit-msg] WARN — review gate bypassed via OCSR_SKIP_REVIEW_GATE" >&2; exit 0; }
+
+GOT="$(grep -iE '^[[:space:]]*Reviewed-By:[[:space:]]*fresh-context/[^[:space:]]+/' "$MSG_FILE" 2>/dev/null \
+    | sed -E 's/^[[:space:]]*[Rr]eviewed-[Bb]y:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' \
+    | sed 's/[[:space:]]*$//' | sort -u | grep -c . || true)"
+GOT="${GOT:-0}"
+if [ "$GOT" -lt "$NEED" ]; then
+    echo "[commit-msg] FAIL — 本次变更加载体/治理面，需要 ≥$NEED 条互不相同的 'Reviewed-By: fresh-context/<provider/model>' 行（当前合格且去重后 $GOT）。" >&2
+    echo "             独立复查后再提交；应急绕过：OCSR_SKIP_REVIEW_GATE=1" >&2
+    exit 1
+fi
+# 已知限制（协作自证层面）：trailer 无法机械证明 reviewer 真实独立或跨 family，
+# 只强制「互不相同的合格身份条数」；诚实性由 AGENTS.md「不得手工伪造 reviewer」约束。
+exit 0
